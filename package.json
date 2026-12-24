@@ -1,0 +1,49 @@
+{
+  "name": "ca-practice-os",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "migrate": "node server/migrate.ts",
+    "seed:demo": "node server/seed-demo.ts",
+    "create-firm": "node server/create-firm.ts",
+    "start": "node server/index.ts",
+    "dev:api": "node --watch server/index.ts",
+    "dev:web": "vite web",
+    "build": "vite build web",
+    "typecheck": "tsc --noEmit",
+    "test": "scripts/test.sh"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.10",
+    "fflate": "^0.8.4",
+    "nodemailer": "^11.1.0",
+    "pdfjs-dist": "^6.5.438",
+    "pg": "^8.23.1",
+    "postal-mime": "^4.3.0",
+    "qrcode": "^1.5.4",
+    "read-excel-file": "^9.3.32",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "@types/node": "^26.6.12",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "wouter": "^3.13.0"
+  }
+}

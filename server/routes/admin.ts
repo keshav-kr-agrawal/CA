@@ -1,0 +1,148 @@
+import type { FastifyInstance } from 'fastify';
+import { randomUUID } from 'node:crypto';
+import { Zip, ZipPassThrough } from 'fflate';
+import { PassThrough } from 'node:stream';
+import { z } from 'zod';
+import { issueSetupLink } from '../auth.ts';
+import { config } from '../config.ts';
+import { STATE_NAMES } from '../domain/identifiers.ts';
+import { fail, found } from '../errors.ts';
+import { blank, dayString, route, text, uuid, type Role } from '../http.ts';
+import * as storage from '../storage.ts';
+import { tx } from '../db.ts';
+import { csv } from './billing.ts';
+
+const ADMIN: Role[] = ['principal'];
+const userInput = z.object({
+  name: text(120), email: z.email(), phone: blank(text(20)), roles: z.array(z.enum(['principal', 'partner', 'manager', 'article', 'admin'])).min(1),
+  icai_membership_no: blank(z.string().regex(/^\d{6}$/, 'A membership number is 6 digits')), designation: blank(text(80)), date_of_joining: blank(dayString),
+  weekly_capacity_minutes: z.number().int().min(0).max(6000).default(2400), hourly_rate_paise: z.number().int().min(0).default(0),
+});
+const OPEN = `status not in ('filed','verified','closed','cancelled')`;
+
+export function adminRoutes(app: FastifyInstance): void {
+  route(app, 'GET', '/api/users', { roles: ADMIN }, ({ t }) =>
+    t.q(`select id, name, email, phone, roles, icai_membership_no, designation, date_of_joining, status, left_on, weekly_capacity_minutes, hourly_rate_paise, mfa_enrolled, last_login_at, password_hash is not null as has_password,
+           (select count(*)::int from sessions s where s.user_id = u.id and s.revoked_at is null and s.expires_at > now()) sessions from users u order by status, name`));
+  route(app, 'POST', '/api/users', { roles: ADMIN, body: userInput }, async ({ t, body }) => {
+    const id = randomUUID();
+    await t.insert('users', { id, ...body });
+    return { id, setup_link: await issueSetupLink(t, id) };
+  });
+  route(app, 'PATCH', '/api/users/:id', { roles: ADMIN, body: userInput.partial() }, async ({ t, params, body, user }) => {
+    if (params.id === user.id && body.roles && !body.roles.includes('principal')) fail(409, 'You cannot remove your own administrator role');
+    if (!(await t.update('users', params.id!, body))) fail(404, 'User not found');
+  });
+  route(app, 'POST', '/api/users/:id/reset', { roles: ADMIN, body: z.object({ authenticator: z.boolean().default(false) }) }, async ({ t, params, body }) => {
+    const u = found(await t.one(`select id from users where id=$1 and status='active'`, [params.id]), 'User not found');
+    if (body.authenticator) await t.q('update users set mfa_enrolled=false, totp_secret_enc=null where id=$1', [u.id]);
+    await t.q('update sessions set revoked_at=now() where user_id=$1 and revoked_at is null', [u.id]);
+    return { setup_link: await issueSetupLink(t, u.id) };
+  });
+  // Leaving ends access the same moment and moves the open work, so nothing is left without an owner.
+  route(app, 'POST', '/api/users/:id/leave', { roles: ADMIN, body: z.object({ hand_to: uuid }) }, async ({ t, params, body, user }) => {
+    const id = params.id!;
+    if (id === user.id) fail(409, 'You cannot remove yourself');
+    if (id === body.hand_to) fail(422, 'Choose someone else to take over');
+    const u = found(await t.one(`select * from users where id=$1 and status='active' for update`, [id]), 'User not found');
+    const to = found(await t.one(`select * from users where id=$1 and status='active'`, [body.hand_to]), 'Choose an active member of staff to take over');
+    if (u.roles.includes('partner') && !to.roles.includes('partner') && (await t.one('select 1 from client_groups where primary_partner_id=$1', [id]))) fail(422, "A partner's clients have to go to another partner");
+    const moved = await t.run(`update tasks set assigned_to=$2, reviewer_id=nullif(reviewer_id,$2) where assigned_to=$1 and ${OPEN}`, [id, to.id]);
+    await t.q(`update tasks set reviewer_id=case when assigned_to=$2 then null else $2 end where reviewer_id=$1 and ${OPEN}`, [id, to.id]);
+    await t.q(`update tasks set signer_id=$2 where signer_id=$1 and ${OPEN}`, [id, to.id]);
+    for (const c of ['primary_partner_id', 'primary_manager_id', 'default_preparer_id']) await t.q(`update client_groups set ${c}=$2 where ${c}=$1`, [id, to.id]);
+    await t.q('update access_grants set revoked_at=now() where user_id=$1 and revoked_at is null', [id]);
+    const tokens = await t.q(`select id, client_group_id from dsc_tokens where custodian_id=$1 and status='active'`, [id]);
+    for (const d of tokens) {
+      await t.q('update dsc_tokens set custodian_id=$2 where id=$1', [d.id, to.id]);
+      await t.insert('dsc_log', { id: randomUUID(), client_group_id: d.client_group_id, token_id: d.id, action: 'handed_over', user_id: user.id, to_user_id: to.id, note: `${u.name} left the firm. Check the token was physically handed over.` });
+    }
+    await t.q('update sessions set revoked_at=now() where user_id=$1 and revoked_at is null', [id]);
+    await t.q(`update users set status='left', left_on=app_today(), password_hash=null, totp_secret_enc=null, mfa_enrolled=false where id=$1`, [id]);
+    return { tasks_moved: moved, tokens_moved: tokens.length };
+  });
+
+  route(app, 'GET', '/api/firm', { roles: ADMIN }, async ({ t }) => {
+    const { data_key_wrapped: _k, ...firm } = (await t.one('select * from firms'))!;
+    return { firm, region: config.hostingRegion, notices: await t.q('select n.*, u.name published_by_name from privacy_notices n join users u on u.id = n.published_by order by version desc'),
+      jobs: await t.q('select job, day, finished_at, result from job_runs order by day desc, job limit 30') };
+  });
+  route(app, 'PATCH', '/api/firm', {
+    roles: ADMIN,
+    body: z.object({
+      legal_name: text(200), frn: blank(text(20)), pan: blank(text(10)), tan: blank(text(10)), gstin: blank(text(15)), address: blank(text(500)), state: z.enum(STATE_NAMES as [string, ...string[]]),
+      lead_days: z.number().int().min(0).max(60), weekend_days: z.array(z.number().int().min(0).max(6)).max(3), restrict_partners: z.boolean(), front_desk_sees_all: z.boolean(), mfa_required: z.boolean(),
+      settings: z.strictObject({
+        templates: z.record(z.enum(['chase', 'filed', 'fee', 'notice']), text(3000)).optional(),
+        chase: z.object({ enabled: z.boolean(), every_days: z.number().int().min(1).max(60), max_reminders: z.number().int().min(1).max(30) }).optional(),
+        retention: z.object({ audit_years: z.number().int().min(7).max(30), gst_months: z.number().int().min(72).max(360), income_tax_years: z.number().int().min(6).max(30), confirmed_by: z.string().max(120).optional() }).optional(),
+        contact_phone: z.string().max(30).optional(), bank_details: z.string().max(500).optional(),
+      }),
+    }).partial(),
+  }, async ({ t, body }) => {
+    if (body.mfa_required === false && config.production) fail(409, 'Two-step sign-in cannot be turned off');
+    const { settings, ...rest } = body;
+    await t.update('firms', t.ctx.firmId, rest);
+    if (settings) await t.q('update firms set settings = settings || $2::jsonb where id=$1', [t.ctx.firmId, JSON.stringify(settings)]);
+  });
+  route(app, 'POST', '/api/privacy-notices', { roles: ADMIN, body: z.object({ body: text(20000) }) }, async ({ t, body, user }) => {
+    const v = (await t.one('select coalesce(max(version),0)+1 v from privacy_notices'))!.v;
+    await t.insert('privacy_notices', { id: randomUUID(), version: v, body: body.body, published_by: user.id });
+    return { version: v };
+  });
+
+  // ---- audit log
+  const auditQuery = z.object({ user: uuid.optional(), group: uuid.optional(), action: z.string().max(40).optional(), from: dayString.optional(), to: dayString.optional(), before: z.coerce.number().int().optional() });
+  const auditSql = `select l.id, l.created_at, coalesce(u.name, l.actor_label, 'system') actor, l.action, l.object_type, l.object_id, g.name group_name, l.changed, l.detail, l.ip, c.seq, c.hash, l.before_hash, l.after_hash
+      from audit_log l left join users u on u.id = l.actor_user_id left join client_groups g on g.id = l.client_group_id left join audit_chain c on c.entry_id = l.id
+     where ($1::uuid is null or l.actor_user_id=$1) and ($2::uuid is null or l.client_group_id=$2) and ($3::text is null or l.action=$3)
+       and ($4::date is null or l.created_at >= ($4::date)::timestamp at time zone 'Asia/Kolkata') and ($5::date is null or l.created_at < ($5::date + 1)::timestamp at time zone 'Asia/Kolkata') and ($6::bigint is null or l.id < $6)
+     order by l.id desc`;
+  const auditArgs = (q: z.output<typeof auditQuery>) => [q.user ?? null, q.group ?? null, q.action ?? null, q.from ?? null, q.to ?? null, q.before ?? null];
+  route(app, 'GET', '/api/audit', { roles: ADMIN, query: auditQuery }, ({ t, query }) => t.q(`${auditSql} limit 200`, auditArgs(query)));
+  route(app, 'GET', '/api/audit/verify', { roles: ADMIN }, ({ t }) => t.one('select * from audit_verify()'));
+  route(app, 'GET', '/api/audit.csv', { roles: ADMIN, query: auditQuery }, async ({ t, query, reply }) => {
+    const rows = await t.q(`${auditSql} limit 200000`, auditArgs(query));
+    await t.event('export', 'audit_log', null, query.group ?? null, { rows: rows.length });
+    return () => reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', 'attachment; filename="audit-log.csv"').send(csv([
+      ['Seq', 'Time (UTC)', 'Who', 'Action', 'Object', 'Object id', 'Client', 'Changed fields', 'Detail', 'IP', 'Hash before', 'Hash after', 'Chain hash'],
+      ...rows.map((r) => [r.seq, r.created_at.toISOString(), r.actor, r.action, r.object_type, r.object_id, r.group_name, r.changed?.join(' '), r.detail && JSON.stringify(r.detail), r.ip, r.before_hash, r.after_hash, r.hash])]));
+  });
+
+  // ---- everything held about one client, in a form another system can read
+  route(app, 'GET', '/api/clients/:id/export', { roles: ['principal', 'partner'] }, async ({ t, params, reply }) => {
+    const id = params.id!;
+    const g = found(await t.one('select * from client_groups where id=$1', [id]), 'Client not found');
+    const data: Record<string, unknown> = { exported_at: new Date().toISOString(), client: g };
+    for (const table of ['entities', 'registrations', 'contacts', 'engagements', 'engagement_letters', 'fee_arrangements', 'portal_connections', 'obligations', 'due_date_changes', 'tasks', 'checklist_items', 'work_versions', 'review_events', 'filing_records', 'udins', 'client_actions', 'messages', 'invoices', 'receipts', 'time_entries', 'privacy_acceptances'])
+      data[table] = (await t.q(`select to_jsonb(x) - 'tsv' - 'firm_id' r from ${table} x where client_group_id=$1`, [id])).map((r) => r.r);
+    const docs = await t.q('select id, filename, mime, size, sha256, version, received_at, entity_id, task_id, retention_until, purged_at, storage_key from documents where client_group_id=$1 order by received_at', [id]);
+    data.documents = docs.map(({ storage_key: _s, ...d }) => ({ ...d, file: d.purged_at ? null : `documents/${d.id}-${d.filename}` }));
+    await t.event('export', 'client_groups', id, id, { documents: docs.length });
+    const key = await storage.firmKey(t);
+
+    // Files are read and written one at a time so a large client does not have to fit in memory.
+    const out = new PassThrough({ highWaterMark: 1 << 20 });
+    const zip = new Zip((err, chunk, final) => { if (err) out.destroy(err); else { out.write(chunk); if (final) out.end(); } });
+    const add = (name: string, bytes: Uint8Array) => { const f = new ZipPassThrough(name); zip.add(f); f.push(bytes, true); };
+    void (async () => {
+      add('client.json', Buffer.from(JSON.stringify(data, null, 2)));
+      for (const d of docs) {
+        if (d.purged_at) continue;
+        add(`documents/${d.id}-${d.filename}`, await storage.get(key, d.storage_key));
+        if (out.writableNeedDrain) await new Promise((r) => out.once('drain', r));
+      }
+      zip.end();
+    })().catch((e) => out.destroy(e));
+    return () => reply.header('content-type', 'application/zip').header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`${g.name}.zip`)}`).send(out);
+  });
+
+  app.get('/api/health', async (_r, reply) => {
+    try {
+      await tx({ firmId: '00000000-0000-0000-0000-000000000000' }, (t) => t.one('select 1'));
+      return { ok: true };
+    } catch {
+      return reply.code(503).send({ ok: false });
+    }
+  });
+}
