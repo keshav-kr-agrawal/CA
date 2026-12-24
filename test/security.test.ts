@@ -13,12 +13,13 @@ before(async () => {
 after(close);
 
 test('tenant isolation: with no filter at all, no table returns or accepts another firm\'s rows', async () => {
-  const tables = (await owner.query(`select table_name t from information_schema.columns where table_schema='public' and column_name='firm_id' and table_name <> 'work_items' order by 1`)).rows.map((r) => r.t as string);
+  const tables = (await owner.query(`select table_name t from information_schema.columns where table_schema='public' and column_name='firm_id' and table_name not in ('work_items','document_requests') order by 1`)).rows.map((r) => r.t as string);
   assert.ok(tables.length > 35);
   await tx({ firmId: A.firmId, userId: A.ids.principal }, async (t) => {
     for (const x of tables) assert.equal((await t.one(`select count(*)::int n from ${x} where firm_id <> $1`, [A.firmId]))!.n, 0, x);
     assert.equal((await t.one('select count(*)::int n from firms'))!.n, 1);
     assert.equal((await t.one('select count(*)::int n from work_items where firm_id <> $1', [A.firmId]))!.n, 0);
+    assert.equal((await t.one('select count(*)::int n from document_requests where firm_id <> $1', [A.firmId]))!.n, 0);
     assert.equal(await t.run(`update tasks set title='x' where firm_id=$1`, [B.firmId]), 0);
   });
   await assert.rejects(tx({ firmId: A.firmId, userId: A.ids.principal }, (t) => t.insert('contacts', { id: uid(), firm_id: B.firmId, client_group_id: b.id, name: 'x' })), { code: '42501' });

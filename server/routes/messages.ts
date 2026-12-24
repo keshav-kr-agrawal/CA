@@ -7,6 +7,7 @@ import { preAuth, tx } from '../db.ts';
 import { addDocument } from '../domain/documents.ts';
 import { canEmail, chase, DEFAULT_TEMPLATES, fill, inboundAddress, queue, recipient, template } from '../domain/messages.ts';
 import { outstandingGroups } from '../domain/tiles.ts';
+import { periodName } from '../engine/dates.ts';
 import { fail, found } from '../errors.ts';
 import { blank, OFFICE, route, text, uuid } from '../http.ts';
 import { kickOutbox, kickTextExtraction } from '../jobs.ts';
@@ -58,7 +59,7 @@ export function messageRoutes(app: FastifyInstance): void {
     const r = (await recipient(t, w.client_group_id, 'approvals')) ?? fail(409, 'No contact at this client has agreed to be written to');
     const { text: body, firm } = await template(t, 'filed');
     const id = await queue(t, { groupId: w.client_group_id, contactId: r.contact.id, taskId: w.task_id, channel: r.channel, to: r.address, kind: 'filed', by: user.id, subject: `${w.title} filed`,
-      body: fill(body, { name: r.contact.name, client: w.group_name, entity: w.entity_name, work: w.title, period: w.period_key ?? '', date: w.filed_on, reference: w.ack_value ?? 'to follow', firm }) });
+      body: fill(body, { name: r.contact.name, client: w.group_name, entity: w.entity_name, work: w.title, period: periodName(w.period_key), date: w.filed_on, reference: w.ack_value ?? 'to follow', firm }) });
     kickOutbox(t.ctx.firmId);
     return { id, channel: r.channel };
   });

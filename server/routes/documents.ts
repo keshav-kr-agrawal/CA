@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { config } from '../config.ts';
 import { readLinkToken } from '../crypto.ts';
 import { preAuth, tx, type Tx } from '../db.ts';
-import { addDocument, cleanName, readDocument, setRetention } from '../domain/documents.ts';
+import { addDocument, cleanName, readDocument, setRetention, receiveItem } from '../domain/documents.ts';
 import { clientLink } from '../domain/links.ts';
 import { fail, found } from '../errors.ts';
 import { blank, FIRM_VIEW, limiter, OFFICE, route, text, uuid } from '../http.ts';
@@ -96,7 +96,8 @@ export function documentRoutes(app: FastifyInstance): void {
     if (await t.one('select 1 from documents where entity_id=$1 and sha256=$2 and id<>$3 and purged_at is null', [k.entity_id, d.sha256, d.id])) fail(409, 'This entity already has the same document');
     await t.update('documents', d.id, { task_id: k.id, entity_id: k.entity_id, checklist_item_id: body.item_id });
     if (body.item_id) {
-      if (!(await t.run(`update checklist_items set state='received', received_at=now(), received_document_id=$2, rejected_reason=null where id=$1 and task_id=$3`, [body.item_id, d.id, k.id]))) fail(404, 'Checklist item not found');
+      found(await t.one('select 1 from checklist_items where id=$1 and task_id=$2', [body.item_id, k.id]), 'Checklist item not found');
+      await receiveItem(t, body.item_id, d.id);
     }
     await setRetention(t, [d.id]);
   });
@@ -123,10 +124,12 @@ export function documentRoutes(app: FastifyInstance): void {
       await t.q(`update messages set read_at=now() where client_group_id=$1 and kind='chase' and direction='out' and read_at is null and status in ('sent','sent_by_hand')`, [l.groupId]);
       const head = await t.one('select g.name client, f.legal_name firm, f.settings #>> \'{contact_phone}\' phone from client_groups g cross join firms f where g.id=$1', [l.groupId]);
       const items = await t.q(
-        `select c.id, c.label, c.state, c.rejected_reason, e.legal_name entity, k.title work, o.period_key period, k.due_on needed_by
-           from checklist_items c join tasks k on k.id = c.task_id join entities e on e.id = k.entity_id left join obligations o on o.id = k.obligation_id
-          where c.client_group_id=$1 and k.status in ('not_started','in_progress','blocked') and (c.state in ('asked','rejected') or (c.state='received' and c.received_at > now() - interval '3 days'))
-          order by k.due_on, e.legal_name, c.sort`, [l.groupId]);
+        `select id, label, state, rejected_reason, entity_name entity, registration, work, period_key period, due_on needed_by from document_requests where client_group_id=$1
+         union all
+         select * from (select distinct on (c.received_document_id, c.label) c.id, c.label, c.state, null, e.legal_name, r.identifier, k.title, o.period_key, k.due_on
+           from checklist_items c join tasks k on k.id = c.task_id join entities e on e.id = k.entity_id left join obligations o on o.id = k.obligation_id left join registrations r on r.id = o.registration_id
+          where c.client_group_id=$1 and c.state='received' and c.received_at > now() - interval '3 days' and k.status in ('not_started','in_progress','blocked')) x
+          order by needed_by, entity, label`, [l.groupId]);
       return { ...head, items };
     });
   });

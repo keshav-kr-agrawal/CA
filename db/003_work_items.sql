@@ -47,3 +47,22 @@ from (
      where c.task_id = t.id and c.required and c.state in ('not_asked','asked','rejected')) d on true
 ) w;
 grant select on work_items to ca_app;
+
+-- What to ask a client for, one row per real document. Two returns that need the same register for the same
+-- period share a request, and nothing is asked for before its period is over (or a week before the work is due).
+create view document_requests with (security_invoker = true) as
+select (array_agg(c.id order by k.due_on, c.id))[1] as id, array_agg(c.id) as item_ids,
+  c.firm_id, c.client_group_id, k.entity_id, e.legal_name as entity_name, r.identifier as registration,
+  c.label, min(c.sort) as sort, o.period_key, (array_agg(k.id order by k.due_on, k.id))[1] as task_id,
+  string_agg(distinct coalesce(o.name, k.title), ' and ') as work, min(k.due_on) as due_on,
+  case when bool_or(c.state = 'rejected') then 'rejected' when bool_or(c.state = 'asked') then 'asked' else 'not_asked' end as state,
+  min(c.asked_at) as asked_at, max(c.rejected_reason) as rejected_reason
+from checklist_items c
+join tasks k on k.id = c.task_id
+join entities e on e.id = k.entity_id
+left join obligations o on o.id = k.obligation_id
+left join registrations r on r.id = o.registration_id
+where k.status in ('not_started','in_progress','blocked')
+  and (c.state in ('asked','rejected') or (c.state = 'not_asked' and c.required and (o.id is null or o.period_end < app_today() or k.due_on <= app_today() + 7)))
+group by c.firm_id, c.client_group_id, k.entity_id, e.legal_name, r.identifier, c.label, o.period_key, case when o.id is null then k.id end;
+grant select on document_requests to ca_app;

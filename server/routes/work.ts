@@ -115,7 +115,7 @@ export function workRoutes(app: FastifyInstance): void {
       await loadTask(t, id),
       await t.q('select c.*, u.name waived_by_name from checklist_items c left join users u on u.id = c.waived_by where task_id=$1 order by sort, label', [id]),
       await t.q(`select d.id, d.filename, d.mime, d.size, d.version, d.received_at, d.source, d.checklist_item_id, d.supersedes_id, d.purged_at, u.name uploaded_by_name
-                   from documents d left join users u on u.id = d.uploaded_by where d.task_id=$1 order by d.received_at desc`, [id]),
+                   from documents d left join users u on u.id = d.uploaded_by where d.task_id=$1 or d.id in (select received_document_id from checklist_items where task_id=$1) order by d.received_at desc`, [id]),
       await t.q('select v.*, u.name submitted_by_name from work_versions v join users u on u.id = v.submitted_by where task_id=$1 order by version', [id]),
       await t.q('select r.*, u.name reviewer_name from review_events r join users u on u.id = r.reviewer_id where task_id=$1 order by created_at', [id]),
       await t.one('select f.*, u.name recorded_by_name from filing_records f join users u on u.id = f.recorded_by where task_id=$1 and superseded_at is null', [id]),

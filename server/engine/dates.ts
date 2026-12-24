@@ -59,3 +59,12 @@ export function shiftToWorkingDay(d: Day, dir: 1 | -1, cal: WorkingCalendar): Da
   for (let i = 0; i < 31 && (cal.weekendDays.includes(weekday(x)) || cal.holidays.has(x)); i++) x = addDays(x, dir);
   return x;
 }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** A period as people say it: 2026-12 is Dec 2026, 2026-27 is FY 2026-27, 2026-27-Q3 is Q3 FY 2026-27. */
+export function periodName(key: string | null | undefined): string {
+  const m = key?.match(/^(\d{4})-(\d{2})(?:-(\w\d))?$/);
+  if (!m) return key ?? '';
+  if (m[3]) return `${m[3]} FY ${m[1]}-${m[2]}`;
+  return Number(m[2]) === (Number(m[1]) + 1) % 100 ? `FY ${m[1]}-${m[2]}` : `${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
+}

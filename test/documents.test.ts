@@ -9,7 +9,7 @@ import { chase } from '../server/domain/messages.ts';
 import { indexDocuments, purgeExpired, scheduledChase } from '../server/jobs.ts';
 
 let F: Firm, c: Awaited<ReturnType<typeof newClient>>;
-before(async () => { F = await newFirm('docs'); c = await newClient(F); });
+before(async () => { F = await newFirm('docs'); c = await newClient(F, {}, { trackFrom: '2026-12-01' }); });
 after(close);
 
 /** A one-page PDF with a real text layer. */
@@ -34,7 +34,8 @@ test('a client opens the link on a phone, sees only what is asked, and uploads w
   const [r] = await F.as.manager!.post('/api/chase', { group_ids: [c.id] });
   assert.deepEqual([r.result, r.channel], ['queued', 'whatsapp']);
   const [m] = await F.as.manager!.get('/api/messages?status=to_send');
-  assert.match(m.body, /Sales register, GSTR-3B/);
+  assert.match(m.body, /Sales register, GSTR-1 and GSTR-3B Nov 2026/); // one line for one document, whatever it is used for
+  assert.ok(!m.body.includes('Dec 2026')); // the month is not over, so there is nothing to send yet
   assert.ok(!m.body.includes(c.client.entities[0].pan)); // nothing a lock screen should not show
   const token = m.body.match(/\/u\/([\w-]+)/)[1];
   await F.as.desk!.post(`/api/messages/${m.id}`, { status: 'sent_by_hand' });
@@ -42,7 +43,7 @@ test('a client opens the link on a phone, sees only what is asked, and uploads w
   const phone = new Client();
   const page = await phone.get(`/api/public/${token}`);
   assert.deepEqual(Object.keys(page).sort(), ['client', 'firm', 'items', 'phone']);
-  assert.deepEqual(Object.keys(page.items[0]).sort(), ['entity', 'id', 'label', 'needed_by', 'period', 'rejected_reason', 'state', 'work']);
+  assert.deepEqual(Object.keys(page.items[0]).sort(), ['entity', 'id', 'label', 'needed_by', 'period', 'registration', 'rejected_reason', 'state', 'work']);
   assert.ok((await F.as.manager!.get(`/api/clients/${c.id}`)).messages[0].read_at); // opening the link counts as read
 
   const item = page.items.find((i: any) => i.label === 'Purchase register');
@@ -60,6 +61,17 @@ test('a client opens the link on a phone, sees only what is asked, and uploads w
   assert.match(file.headers['content-disposition'], /^inline; filename\*=UTF-8''_/);
   const d = await F.as.article!.get(`/api/tasks/${task('GSTR-3B').task_id}`);
   assert.equal(d.checklist.find((x: any) => x.label === 'Purchase register').state, 'received');
+});
+
+test('one upload answers every return that needs the same document for the same period, and no other period', async () => {
+  const x = await newClient(F, { name: 'Shared register' }, { trackFrom: '2026-12-01' });
+  const at = (type: string, period: string) => x.work.find((w) => w.task_type === type && w.period_key === period).task_id;
+  const item = async (id: string) => (await F.as.article!.get(`/api/tasks/${id}`)).checklist.find((i: any) => i.label === 'Sales register');
+  const r = await upload(F.as.article!, '/api/uploads', { filename: 'sales.pdf', item_id: (await item(at('GSTR-1', '2026-11'))).id }, pdf('Shared', 3000));
+  const other = await F.as.article!.get(`/api/tasks/${at('GSTR-3B', '2026-11')}`);
+  assert.equal(other.checklist.find((i: any) => i.label === 'Sales register').received_document_id, r.document_id);
+  assert.ok(other.documents.some((d: any) => d.id === r.document_id)); // the reviewer of the other return can open it
+  assert.equal((await item(at('GSTR-3B', '2026-12'))).state, 'not_asked');
 });
 
 test('a link from one client cannot touch another, and a forged or revoked link is dead', async () => {
@@ -124,14 +136,14 @@ test('mail to the client address is filed under the client once, attachments and
 });
 
 test('no one is written to without recorded consent', async () => {
-  const q = await newClient(F, { name: 'Quiet' });
+  const q = await newClient(F, { name: 'Quiet' }, { trackFrom: '2026-12-01' });
   for (const k of q.client.contacts) await F.as.manager!.patch(`/api/contacts/${k.id}`, { name: k.name, whatsapp: k.whatsapp, email: k.email, consent_email: false, consent_whatsapp: false });
   assert.equal((await F.as.manager!.post('/api/chase', { group_ids: [q.id] }))[0].result, 'no_contact');
   assert.match((await F.as.manager!.call('POST', `/api/clients/${q.id}/messages`, { channel: 'email', contact_id: q.client.contacts[0].id, body: 'hi' })).body.error, /has not agreed/);
 });
 
 test('scheduled reminders wait their turn and stop at the limit', async () => {
-  const q = await newClient(F, { name: 'Sched' });
+  const q = await newClient(F, { name: 'Sched' }, { trackFrom: '2026-12-01' });
   const count = async () => (await owner.query(`select count(*)::int n from messages where client_group_id=$1 and kind='chase'`, [q.id])).rows[0].n;
   assert.equal(await scheduledChase(F.firmId), 0); // off by default
   await F.as.principal!.patch('/api/firm', { settings: { chase: { enabled: true, every_days: 3, max_reminders: 2 } } });

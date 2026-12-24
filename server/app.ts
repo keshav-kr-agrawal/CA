@@ -33,7 +33,6 @@ export async function buildApp(): Promise<FastifyInstance> {
     bodyLimit: 1024 * 1024,
     // URLs can carry link tokens and search terms, so request logging is off; errors are logged below without request data.
     logger: false,
-    disableRequestLogging: true,
   });
   await app.register(cookie);
   app.addHook('onRequest', async (req, reply) => {

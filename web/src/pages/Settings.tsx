@@ -1,0 +1,88 @@
+import { useState } from 'react';
+import { send, useData } from '../api.ts';
+import { day, STATES, time, words } from '../format.ts';
+import { ActionButton, Button, Check, copy, Dialog, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Text, useCan, useMe } from '../ui.tsx';
+
+const ROLES: Record<string, [string, string]> = { principal: ['Firm administrator', 'Sees every client. Manages people, rules and the audit log.'], partner: ['Partner', 'Sees their own clients, fees and sign-offs.'], manager: ['Manager', 'Sees the clients they run. Reviews and assigns. No fees.'], article: ['Article assistant', 'Sees only the work assigned to them.'], admin: ['Front desk', 'Sees all clients for documents, billing and DSC.'] };
+
+export function Settings() {
+  const can = useCan();
+  const [tab, setTab] = useState(can.principal ? 'people' : 'me');
+  const tabs: [string, string][] = [...(can.principal ? ([['people', 'People'], ['firm', 'Firm'], ['messages', 'Messages'], ['data', 'Data protection'], ['audit', 'Audit log']] as [string, string][]) : []), ...(can.partner ? ([['work', 'Types of work']] as [string, string][]) : []), ['me', 'My sign-ins']];
+  return <Page title={can.principal ? 'Settings' : 'My account'}><div className="tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>)}</div>
+    {tab === 'people' && <People />}{tab === 'firm' && <Firm />}{tab === 'messages' && <Messages />}{tab === 'data' && <Data />}{tab === 'audit' && <Audit />}{tab === 'work' && <Types />}{tab === 'me' && <Mine />}</Page>;
+}
+
+function UserFields({ u = {} as any }) {
+  return <><div className="cols"><Input label="Name" name="name" defaultValue={u.name} required /><Input label="Email" name="email" type="email" defaultValue={u.email} required /><Input label="Phone" name="phone" type="tel" defaultValue={u.phone ?? ''} /><Input label="Designation" name="designation" defaultValue={u.designation ?? ''} /><Input label="ICAI membership no." name="icai_membership_no" defaultValue={u.icai_membership_no ?? ''} pattern="\d{6}" /><Input label="Joined" name="date_of_joining" type="date" defaultValue={u.date_of_joining ?? ''} /><Input label="Hours a week" name="hours" type="number" min={0} max={100} defaultValue={(u.weekly_capacity_minutes ?? 2400) / 60} /><Input label="Hourly rate (Rs)" name="rate" type="number" min={0} step="any" defaultValue={(u.hourly_rate_paise ?? 0) / 100} hint="For valuing work" /></div>
+    <div className="field"><span>Roles</span><span className="checks">{Object.entries(ROLES).map(([k, [l, h]]) => <Check key={k} name="roles" value={k} data-list="1" label={l} hint={h} defaultChecked={(u.roles ?? ['article']).includes(k)} />)}</span></div></>;
+}
+const userBody = ({ hours, rate, ...v }: any) => ({ ...v, weekly_capacity_minutes: Math.round((hours ?? 40) * 60), hourly_rate_paise: Math.round((rate ?? 0) * 100) });
+
+function People() {
+  const r = useData('/api/users');
+  const { user } = useMe();
+  const [link, setLink] = useState<{ name: string; url: string } | null>(null);
+  if (!r.data) return <Loading of={r} />;
+  return <><Section title="People" actions={<Popup wide label="Add person" title="Add a person" kind="main">{(close) => <Form after={close} onSave={async (v) => { const x = await send('POST', '/api/users', userBody(v)); setLink({ name: v.name, url: x.setup_link }); }}><UserFields /></Form>}</Popup>}>
+    <div className="scroll"><table className="stack"><thead><tr><th>Name</th><th>Roles</th><th>Sign-in</th><th></th></tr></thead><tbody>{r.data.map((u: any) => <tr key={u.id}><td><b>{u.name}</b><div className="small muted">{u.designation} {u.email}</div></td><td>{u.roles.map((x: string) => ROLES[x]![0]).join(', ')}</td><td className="small">{u.status === 'left' ? `Left ${day(u.left_on, true)}` : !u.has_password ? <span className="wait-text">Has not set a password</span> : <>{u.mfa_enrolled ? 'Two-step on' : <span className="wait-text">Two-step not set up</span>}{u.last_login_at && <div className="muted">last {time(u.last_login_at)}</div>}</>}</td>
+      <td>{u.status === 'active' && <span className="row"><Popup wide label="Edit" title={u.name}>{(close) => <Form after={close} done="Saved" onSave={(v) => send('PATCH', `/api/users/${u.id}`, userBody(v))}><UserFields u={u} /></Form>}</Popup><Popup label="Reset" title={`Reset sign-in for ${u.name}`}>{(close) => <Form submit="Sign out everywhere and get a link" after={close} onSave={async (v) => { const x = await send('POST', `/api/users/${u.id}/reset`, v); setLink({ name: u.name, url: x.setup_link }); }}><Check name="authenticator" label="They have lost their authenticator too" hint="Make sure it is really them before ticking this" /></Form>}</Popup>{u.id !== user.id && <Popup label="Left the firm" title={`${u.name} has left`} kind="quiet">{(close) => <Form submit="End access now" kind="danger" after={close} done={(x) => `Access ended. ${x.tasks_moved} tasks and ${x.tokens_moved} DSC tokens moved.`} onSave={(v) => send('POST', `/api/users/${u.id}/leave`, v)}><p>They are signed out at once. Their open work, clients and tokens go to one person, who can pass them on. Everything they did stays on record.</p><Person label="Hand over to" name="hand_to" required /></Form>}</Popup>}</span>}</td></tr>)}</tbody></table></div></Section>
+    {link && <Dialog title={`Send this to ${link.name}`} onClose={() => setLink(null)}><p>They choose a password with this link. It works once and expires in 72 hours. Send it to them privately.</p><p className="message mono small">{link.url}</p><div className="actions"><Button kind="main" onClick={() => copy(link.url)}>Copy</Button></div></Dialog>}</>;
+}
+
+function Firm() {
+  const r = useData('/api/firm');
+  if (!r.data) return <Loading of={r} />;
+  const f = r.data.firm;
+  return <div style={{ maxWidth: '46rem' }}><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { ...v, contact_phone: undefined, bank_details: undefined, weekend: undefined, weekend_days: v.weekend.map(Number), settings: { contact_phone: v.contact_phone, bank_details: v.bank_details } })}>
+    <div className="cols"><Input label="Firm name" name="legal_name" defaultValue={f.legal_name} required /><Input label="ICAI firm registration no." name="frn" defaultValue={f.frn ?? ''} /><Input label="PAN" name="pan" defaultValue={f.pan ?? ''} className="mono" /><Input label="GSTIN" name="gstin" defaultValue={f.gstin ?? ''} className="mono" hint="Leave empty if not registered. No GST is charged then." /><Select label="State" name="state" defaultValue={f.state} options={STATES.map((s) => [s, s])} /><Input label="Phone clients can call" name="contact_phone" defaultValue={f.settings.contact_phone ?? ''} /></div>
+    <Text label="Address" name="address" defaultValue={f.address ?? ''} rows={2} /><Text label="Bank details for invoices" name="bank_details" defaultValue={f.settings.bank_details ?? ''} />
+    <div className="cols"><Input label="Internal date, days before statutory" name="lead_days" type="number" min={0} max={60} defaultValue={f.lead_days} /><div className="field"><span>Weekly off</span><span className="row">{['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => <Check key={d} name="weekend" value={i} data-list="1" label={d} defaultChecked={f.weekend_days.includes(i)} />)}</span></div></div>
+    <Check name="restrict_partners" label="A partner cannot see another partner's clients" hint="ICAI's confidentiality rule applies inside the firm. Leave this on unless the partners have agreed." defaultChecked={f.restrict_partners} /><Check name="front_desk_sees_all" label="The front desk can see every client" defaultChecked={f.front_desk_sees_all} /><Check name="mfa_required" label="Everyone signs in with an authenticator code" defaultChecked={f.mfa_required} />
+  </Form></div>;
+}
+
+function Messages() {
+  const r = useData('/api/firm');
+  const t = useData('/api/message-templates');
+  if (!r.data || !t.data) return <Loading of={r.data ? t : r} />;
+  const c = r.data.firm.settings.chase ?? {};
+  return <div style={{ maxWidth: '46rem' }}><Section title="Automatic reminders"><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { settings: { chase: { enabled: v.enabled, every_days: v.every_days, max_reminders: v.max_reminders } } })}><Check name="enabled" label="Remind clients about missing documents by itself" hint="Starts only after someone has asked once. WhatsApp reminders wait in the outbox for one tap." defaultChecked={!!c.enabled} /><div className="cols"><Input label="Every (days)" name="every_days" type="number" min={1} max={60} defaultValue={c.every_days ?? 4} required /><Input label="At most (times)" name="max_reminders" type="number" min={1} max={30} defaultValue={c.max_reminders ?? 5} required /></div></Form></Section>
+    <Section title="Wording"><p className="note">Words in braces are filled in. Keep PAN, bank details and tax figures out: these show on lock screens.</p><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { settings: { templates: v } })}>{[['chase', 'Documents needed'], ['filed', 'Return filed'], ['fee', 'Fee due'], ['notice', 'Notice received']].map(([k, l]) => <Text key={k} label={l!} name={k!} defaultValue={t.data[k!]} rows={7} required />)}</Form></Section></div>;
+}
+
+function Data() {
+  const r = useData('/api/firm');
+  if (!r.data) return <Loading of={r} />;
+  const k = r.data.firm.settings.retention ?? {};
+  return <div style={{ maxWidth: '46rem' }}>
+    <Section title="How long documents are kept"><p className="note">Each document is kept until the latest of the clocks that apply to it. Nothing can be deleted sooner. After a client leaves and the time is up, a daily job deletes it and records that it did.</p>{!k.confirmed_by && <div className="banner">These periods have not been confirmed by the firm. The seven years for audit papers comes from SQC 1. Check the other two against the current Acts.</div>}
+      <Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { settings: { retention: v } })}><div className="cols"><Input label="Audit papers (years)" name="audit_years" type="number" min={7} max={30} defaultValue={k.audit_years ?? 7} required /><Input label="GST records (months)" name="gst_months" type="number" min={72} max={360} defaultValue={k.gst_months ?? 72} required hint="From the annual return date" /><Input label="Income tax records (years)" name="income_tax_years" type="number" min={6} max={30} defaultValue={k.income_tax_years ?? 8} required hint="From the end of the period" /></div><Input label="Confirmed by" name="confirmed_by" defaultValue={k.confirmed_by ?? ''} /></Form></Section>
+    <Section title="Privacy notice" actions={<Popup wide label="Publish a new version" title="New privacy notice">{(close) => <Form submit="Publish" after={close} onSave={(v) => send('POST', '/api/privacy-notices', v)}><Text label="Notice" name="body" rows={16} required defaultValue={r.data.notices[0]?.body ?? ''} hint="Say what you collect, why, how long you keep it, and how to withdraw consent. Have your adviser check it." /></Form>}</Popup>}>{r.data.notices.length ? <ul className="plain-list panel">{r.data.notices.map((n: any) => <li key={n.id}><details><summary>Version {n.version}, {day(n.published_at, true)}, {n.published_by_name}</summary><div className="message">{n.body}</div></details></li>)}</ul> : <Empty>None published. Clients cannot accept a notice until there is one.</Empty>}</Section>
+    <Section title="Where the data is"><p>Hosted in: <b>{r.data.region}</b></p></Section>
+    <Section title="Daily jobs">{r.data.jobs.length ? <div className="scroll"><table><tbody>{r.data.jobs.map((j: any) => <tr key={j.job + j.day}><td>{day(j.day)}</td><td>{words(j.job)}</td><td className="small mono">{j.finished_at ? JSON.stringify(j.result) : 'Did not finish'}</td></tr>)}</tbody></table></div> : <Empty>None have run yet.</Empty>}</Section></div>;
+}
+
+function Audit() {
+  const [f, set] = useState<Record<string, string>>({});
+  const q = new URLSearchParams(Object.entries(f).filter(([, v]) => v)).toString();
+  const r = useData(`/api/audit?${q}`);
+  const v = useData('/api/audit/verify').data;
+  const { people } = useMe();
+  const clients = useData('/api/clients').data ?? [];
+  return <><div className="banner" style={v && !v.broken_at ? { borderColor: 'var(--done)', background: 'var(--done-soft)' } : undefined}>{!v ? 'Checking the log…' : v.broken_at ? <b className="risk-text">The log has been altered. The first broken entry is number {v.broken_at}.</b> : <>All {v.entries} entries check out. Latest seal: <Mono>{v.head.slice(0, 16)}…</Mono> Keep a copy of this outside the system now and then: it proves the log up to today.</>}</div>
+    <div className="filters"><select aria-label="Person" value={f.user ?? ''} onChange={(e) => set({ ...f, user: e.target.value })}><option value="">Anyone</option>{people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select><select aria-label="Client" value={f.group ?? ''} onChange={(e) => set({ ...f, group: e.target.value })}><option value="">Any client</option>{clients.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</select><input type="date" aria-label="From" value={f.from ?? ''} onChange={(e) => set({ ...f, from: e.target.value })} /><input type="date" aria-label="To" value={f.to ?? ''} onChange={(e) => set({ ...f, to: e.target.value })} /><a className="btn plain" href={`/api/audit.csv?${q}`}>Download</a></div>
+    {!r.data ? <Loading of={r} /> : <div className="scroll"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Client</th><th>From</th></tr></thead><tbody>{r.data.map((l: any) => <tr key={l.id}><td className="nowrap">{time(l.created_at)}</td><td>{l.actor}</td><td>{words(l.action)} <span className="muted">{l.object_type.replaceAll('_', ' ')}{l.changed && `: ${l.changed.join(', ').replaceAll('_', ' ')}`}</span>{l.detail && <div className="small mono muted">{JSON.stringify(l.detail)}</div>}</td><td>{l.group_name}</td><td className="small mono">{l.ip}</td></tr>)}</tbody></table></div>}</>;
+}
+
+function Types() {
+  const r = useData('/api/templates');
+  if (!r.data) return <Loading of={r} />;
+  return <><p className="note">The checklist and estimate that new work of each type starts with. Changes do not touch work already open.</p><div className="scroll"><table className="stack"><thead><tr><th>Type</th><th>Documents asked for</th><th className="n">Estimate</th><th></th></tr></thead><tbody>{r.data.map((t: any) => <tr key={t.id}><td><b>{t.title}</b><div className="small muted">{[t.requires_signer && 'partner signs', t.requires_udin && 'UDIN', t.needs_verification && 'needs verification'].filter(Boolean).join(', ')}</div></td><td className="small">{t.checklist.map((c: any) => c.label + (c.required ? '' : ' (optional)')).join(', ') || 'None'}</td><td className="n">{t.estimate_minutes} min</td><td><Popup label="Edit" title={t.title}>{(close) => <Form after={close} done="Saved" onSave={(v) => send('PATCH', `/api/templates/${t.id}`, { estimate_minutes: v.estimate_minutes, requires_signer: v.requires_signer, checklist: v.list.split('\n').map((l: string) => l.trim()).filter(Boolean).map((l: string) => ({ label: l.replace(/\s*\(optional\)$/i, ''), required: !/\(optional\)$/i.test(l) })) })}><Text label="Documents, one per line" name="list" rows={7} defaultValue={t.checklist.map((c: any) => c.label + (c.required ? '' : ' (optional)')).join('\n')} hint="End a line with (optional) if review can go ahead without it" /><Input label="Usual time (minutes)" name="estimate_minutes" type="number" min={0} defaultValue={t.estimate_minutes} required /><Check name="requires_signer" label="A partner signs off after review" defaultChecked={t.requires_signer} /></Form>}</Popup></td></tr>)}</tbody></table></div></>;
+}
+
+function Mine() {
+  const r = useData('/api/sessions');
+  const { session } = useMe();
+  return <Section title="Where you are signed in">{!r.data ? <Loading of={r} /> : <ul className="plain-list panel">{r.data.map((s: any) => <li key={s.id} className="between"><span>{(s.user_agent ?? '').match(/(Android|iPhone|Windows|Mac OS|Linux)/)?.[0] ?? 'Unknown device'}{s.shared_device && ' (shared computer)'} {s.id === session && <span className="chip done">This one</span>}<div className="small muted">{s.ip}, last used {time(s.last_seen_at)}</div></span>{s.id !== session && <ActionButton run={() => send('POST', `/api/sessions/${s.id}/revoke`)} done="Signed out">Sign out</ActionButton>}</li>)}</ul>}</Section>;
+}

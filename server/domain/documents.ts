@@ -53,7 +53,7 @@ export async function addDocument(t: Tx, d: NewDocument): Promise<{ id: string; 
   }
   const digest = sha256(d.bytes).toString('hex');
   const receive = async (docId: string) => {
-    if (d.itemId) await t.q(`update checklist_items set state='received', received_at=now(), received_document_id=$2, rejected_reason=null, waived_by=null, waived_at=null, waived_reason=null where id=$1`, [d.itemId, docId]);
+    if (d.itemId) await receiveItem(t, d.itemId, docId);
   };
   const same = await t.one(`select id from documents where client_group_id is not distinct from $1 and entity_id is not distinct from $2 and sha256=$3 and purged_at is null`, [d.groupId, entityId, digest]);
   if (same) {
@@ -73,6 +73,18 @@ export async function addDocument(t: Tx, d: NewDocument): Promise<{ id: string; 
   await setRetention(t, [id]);
   await receive(id);
   return { id, duplicate: false };
+}
+
+/** Marks the item received, and with it the same document wanted by other open work for the same entity, registration and period. */
+export async function receiveItem(t: Tx, itemId: string, documentId: string): Promise<void> {
+  await t.q(
+    `update checklist_items set state='received', received_at=now(), received_document_id=$2, rejected_reason=null, waived_by=null, waived_at=null, waived_reason=null
+      where id=$1 or id in (
+        select s.id from checklist_items c join tasks k on k.id = c.task_id join obligations o on o.id = k.obligation_id
+          join obligations p on p.entity_id = o.entity_id and p.period_key = o.period_key and p.registration_id is not distinct from o.registration_id
+          join tasks x on x.obligation_id = p.id and x.status in ('not_started','in_progress','blocked')
+          join checklist_items s on s.task_id = x.id and s.label = c.label and s.state in ('not_asked','asked','rejected')
+         where c.id=$1)`, [itemId, documentId]);
 }
 
 export async function readDocument(t: Tx, id: string): Promise<{ row: any; bytes: Buffer }> {

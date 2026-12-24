@@ -5,6 +5,7 @@ import type { Tx } from '../db.ts';
 import { fail } from '../errors.ts';
 import { clientLink } from './links.ts';
 import { outstandingGroups } from './tiles.ts';
+import { periodName } from '../engine/dates.ts';
 
 export const DEFAULT_TEMPLATES: Record<string, string> = {
   chase: 'Dear {name},\n\nWe need the following for {client}:\n{items}\n\nPlease upload them here, no password needed:\n{link}\n\n{firm}',
@@ -54,12 +55,13 @@ export async function chase(t: Tx, groupIds: string[], by?: string): Promise<Cha
     if (await t.one(`select 1 from messages where client_group_id=$1 and kind='chase' and status='to_send'`, [id])) { out.push({ group_id: id, name, result: 'already_waiting' }); continue; }
     const r = await recipient(t, id, 'documents');
     if (!r) { out.push({ group_id: id, name, result: 'no_contact' }); continue; }
-    const lines = g.list.map((i: any) => `- ${i.label}, ${i.task}${i.period ? ` ${i.period}` : ''}${i.reason ? ` (sent earlier but: ${i.reason})` : ''}`);
+    const several = new Set(g.list.map((i: any) => i.entity + i.registration)).size > 1;
+    const lines = g.list.map((i: any) => `- ${i.label}${several ? ` for ${i.entity}` : ''}, ${i.task}${i.period ? ` ${periodName(i.period)}` : ''}${i.reason ? ` (sent earlier but: ${i.reason})` : ''}`);
     const link = await clientLink(t, id, by);
     const messageId = await queue(t, { groupId: id, contactId: r.contact.id, channel: r.channel, to: r.address, kind: 'chase', by, subject: `Documents needed: ${g.items} pending`,
       body: fill(text, { name: r.contact.name, client: name, items: [...new Set(lines)].join('\n'), link, firm }) });
     // Rejected items keep their reason; everything else is now "asked", dated from the first request.
-    await t.q(`update checklist_items set state = case when state='not_asked' then 'asked' else state end, asked_at = coalesce(asked_at, now()) where id = any($1)`, [g.list.map((i: any) => i.id)]);
+    await t.q(`update checklist_items set state = case when state='not_asked' then 'asked' else state end, asked_at = coalesce(asked_at, now()) where id = any($1)`, [g.list.flatMap((i: any) => i.item_ids)]);
     out.push({ group_id: id, name, result: 'queued', message_id: messageId, channel: r.channel });
   }
   return out;
