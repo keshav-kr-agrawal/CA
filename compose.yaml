@@ -1,0 +1,54 @@
+# One server, one firm or several. Copy .env.example to .env and fill it in first. See docs/operations.md.
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment: { POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}", OWNER_PASSWORD: "${OWNER_PASSWORD:?}", APP_PASSWORD: "${APP_PASSWORD:?}" }
+    volumes: [ "db:/var/lib/postgresql/data", "./deploy/init-roles.sh:/docker-entrypoint-initdb.d/init-roles.sh:ro" ]
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ca_owner", "-d", "ca"], interval: 5s, retries: 20 }
+  migrate:
+    build: .
+    image: ca-practice
+    command: ["node", "server/migrate.ts"]
+    environment: &app
+      BASE_URL: "https://${DOMAIN:?}"
+      DATABASE_URL: "postgres://ca_app:${APP_PASSWORD}@db/ca"
+      OWNER_DATABASE_URL: "postgres://ca_owner:${OWNER_PASSWORD}@db/ca"
+      MASTER_KEY: "${MASTER_KEY:?}"
+      HOSTING_REGION: "${HOSTING_REGION:?}"
+      SMTP_URL: "${SMTP_URL:-}"
+      MAIL_FROM: "${MAIL_FROM:-}"
+      INBOUND_DOMAIN: "${INBOUND_DOMAIN:-}"
+      INBOUND_SECRET: "${INBOUND_SECRET:-}"
+      TRUST_PROXY: "true"
+    depends_on: { db: { condition: service_healthy } }
+  app:
+    image: ca-practice
+    restart: unless-stopped
+    environment: *app
+    volumes: [ "files:/data" ]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+  web:
+    image: caddy:2
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "${DOMAIN}", "--to", "app:8080"]
+    ports: [ "80:80", "443:443" ]
+    volumes: [ "caddy:/data" ]
+    depends_on: [ app ]
+  # docker compose run --rm backup            writes one encrypted backup into ./backups
+  # docker compose run --rm backup sh /scripts/restore.sh /backups/<file>
+  backup:
+    image: postgres:16
+    profiles: [ tools ]
+    entrypoint: []
+    command: ["sh", "/scripts/backup.sh"]
+    environment:
+      OWNER_DATABASE_URL: "postgres://ca_owner:${OWNER_PASSWORD}@db/ca"
+      DATA_DIR: /data
+      BACKUP_DIR: /backups
+      BACKUP_PASSPHRASE_FILE: /run/secrets/backup_passphrase
+    secrets: [ backup_passphrase ]
+    volumes: [ "files:/data", "./backups:/backups", "./scripts:/scripts:ro" ]
+    depends_on: { db: { condition: service_healthy } }
+secrets: { backup_passphrase: { file: ./backup-passphrase } }
+volumes: { db: {}, files: {}, caddy: {} }

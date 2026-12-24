@@ -68,7 +68,8 @@ export async function addDocument(t: Tx, d: NewDocument): Promise<{ id: string; 
   await t.insert('documents', {
     id, client_group_id: d.groupId, entity_id: entityId, task_id: taskId, checklist_item_id: d.itemId ?? null, uploaded_by: d.userId ?? null, upload_link_id: d.linkId ?? null,
     source: d.source, filename, mime, size: d.bytes.length, storage_key: storageKey, sha256: digest, version, supersedes_id: d.supersedesId ?? null,
-    is_client_visible: d.source === 'client_link', text_status: mime === 'application/pdf' || mime.startsWith('text/') ? 'pending' : 'none',
+    is_client_visible: d.source === 'client_link', // a tracker belongs to no client, and searching it would show every client's name
+    text_status: d.groupId && (mime === 'application/pdf' || mime.startsWith('text/')) ? 'pending' : 'none',
   });
   await setRetention(t, [id]);
   await receive(id);

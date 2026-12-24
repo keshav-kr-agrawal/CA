@@ -8,11 +8,18 @@ import * as storage from './storage.ts';
 
 const sys = (firmId: string, actor: string) => ({ firmId, system: true, actor });
 const log = (what: string, e: unknown) => console.error(JSON.stringify({ level: 'error', job: what, message: (e as Error).message })); // message only: never client data
-const running = new Set<string>();
+const running = new Map<string, Promise<unknown>>();
+let stopping = false;
 function once(key: string, fn: () => Promise<unknown>): Promise<unknown> {
-  if (running.has(key)) return Promise.resolve();
-  running.add(key);
-  return fn().catch((e) => log(key, e)).finally(() => running.delete(key));
+  if (stopping || running.has(key)) return Promise.resolve();
+  const p = fn().catch((e) => log(key, e)).finally(() => running.delete(key));
+  running.set(key, p);
+  return p;
+}
+/** Starts nothing new and waits for the email or document in hand. Call before closing the database pool. */
+export async function stopJobs(): Promise<void> {
+  stopping = true;
+  await Promise.all(running.values());
 }
 
 /** Sends queued email one at a time. Each message is claimed first, so a crash cannot send it twice; tick() reports the ones left hanging. */
@@ -20,6 +27,7 @@ export async function sendOutbox(firmId: string): Promise<number> {
   if (!canEmail()) return 0;
   let n = 0;
   for (;;) {
+    if (stopping) return n;
     const m = await tx(sys(firmId, 'outbox'), async (t) => {
       const row = await t.one(`select * from messages where status='to_send' and channel='email' order by created_at limit 1 for update skip locked`);
       if (row) await t.q(`update messages set status='sending', sent_at=now() where id=$1`, [row.id]);
@@ -39,6 +47,7 @@ export async function sendOutbox(firmId: string): Promise<number> {
 export async function indexDocuments(firmId: string): Promise<number> {
   let n = 0;
   for (;;) {
+    if (stopping) return n;
     const d = await tx(sys(firmId, 'text extraction'), async (t) => {
       const r = await t.one(`select id from documents where text_status='pending' and purged_at is null order by received_at limit 1`);
       return r ? await readDocument(t, r.id) : undefined;
@@ -52,10 +61,12 @@ export async function indexDocuments(firmId: string): Promise<number> {
     } catch {
       status = 'failed'; // damaged or password-protected
     }
-    await tx(sys(firmId, 'text extraction'), async (t) => {
-      if (body) await t.insert('document_text', { document_id: d.row.id, client_group_id: d.row.client_group_id, body });
-      await t.q('update documents set text_status=$2 where id=$1', [d.row.id, status]);
+    const save = (st: string, text: string) => tx(sys(firmId, 'text extraction'), async (t) => {
+      if (text) await t.insert('document_text', { document_id: d.row.id, client_group_id: d.row.client_group_id, body: text });
+      await t.q('update documents set text_status=$2 where id=$1', [d.row.id, st]);
     });
+    // One document that cannot be saved must not stop the ones after it. If the database is down, this fails too and all of them wait.
+    await save(status, body).catch((e) => { log('text of one document', e); return save('failed', ''); });
     n++;
   }
 }

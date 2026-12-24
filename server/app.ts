@@ -46,6 +46,13 @@ export async function buildApp(): Promise<FastifyInstance> {
     } else reply.header('content-security-policy', "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   });
 
+  // The access log: who, from where, which route and the result. The route pattern is logged, never the address itself,
+  // because addresses carry search terms (client names, PANs) and upload links.
+  if (config.production)
+    app.addHook('onResponse', async (req, reply) => {
+      if (req.routeOptions.url === '/api/health') return;
+      console.log(JSON.stringify({ at: new Date().toISOString(), ip: req.ip, user: req.session?.user_id, firm: req.session?.firm_id, method: req.method, route: req.routeOptions.url ?? 'none', status: reply.statusCode, ms: Math.round(reply.elapsedTime) }));
+    });
   app.setErrorHandler((e: any, _req, reply) => {
     if (e instanceof AppError) return reply.code(e.status).send({ error: e.message, detail: e.detail });
     if (e instanceof ZodError) {

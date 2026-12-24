@@ -15,29 +15,35 @@ create function app_roles() returns text[] language sql stable security definer 
   $$ select coalesce((select roles from users where id = app_user() and firm_id = app_firm() and status = 'active'), '{}') $$;
 
 -- Who may see which client. This one function is the whole confidentiality rule.
-create function app_visible_groups() returns setof uuid language sql stable security definer set search_path = public as $$
-  select g.id from client_groups g where g.firm_id = app_firm() and app_system()
-  union all
-  select g.id
-    from users u
-    join firms f on f.id = u.firm_id
-    join client_groups g on g.firm_id = u.firm_id
-   where not app_system() and u.id = app_user() and u.firm_id = app_firm() and u.status = 'active'
-     and ('principal' = any(u.roles)
-       or (not exists (select 1 from access_grants d where d.client_group_id = g.id and d.user_id = u.id and d.mode = 'deny'
-                        and d.revoked_at is null and (d.expires_at is null or d.expires_at > now()))
-           and (g.primary_partner_id = u.id
-             or g.primary_manager_id = u.id
-             or ('partner' = any(u.roles) and not f.restrict_partners)
-             or ('admin' = any(u.roles) and f.front_desk_sees_all)
-             or g.id in (select a.client_group_id from access_grants a where a.user_id = u.id and a.mode = 'allow'
-                          and a.revoked_at is null and (a.expires_at is null or a.expires_at > now()))
-             -- having open work on a client is what gives an assistant access; reassigning it takes access away
-             or g.id in (select t.client_group_id from tasks t where t.firm_id = u.firm_id
-                          and u.id in (t.assigned_to, t.reviewer_id, t.signer_id)
-                          and (t.status not in ('filed','verified','closed','cancelled')
-                               or (t.status = 'filed' and t.needs_verification))))))  -- filed but unverified is still open work
-$$;
+-- It runs several times in every request, so each lookup is made once and by index.
+create function app_visible_groups() returns setof uuid language plpgsql stable security definer set search_path = public as $$
+declare me uuid := app_user(); firm uuid := app_firm(); r text[]; everyone boolean;
+begin
+  if app_system() then
+    return query select g.id from client_groups g where g.firm_id = firm;
+    return;
+  end if;
+  select u.roles, ('partner' = any(u.roles) and not f.restrict_partners) or ('admin' = any(u.roles) and f.front_desk_sees_all)
+    into r, everyone from users u join firms f on f.id = u.firm_id
+   where u.id = me and u.firm_id = firm and u.status = 'active';
+  if not found then return; end if;
+  if 'principal' = any(r) then
+    return query select g.id from client_groups g where g.firm_id = firm;
+    return;
+  end if;
+  return query
+    select g.id from client_groups g
+     where g.firm_id = firm
+       and (everyone or g.primary_partner_id = me or g.primary_manager_id = me or g.id = any (array(
+             select a.client_group_id from access_grants a where a.user_id = me and a.mode = 'allow' and a.revoked_at is null and (a.expires_at is null or a.expires_at > now())
+             -- Having open work on a client is what gives an assistant access; reassigning it takes access away.
+             -- Filed but unverified is still open work.
+             union select t.client_group_id from tasks t where t.assigned_to = me and t.firm_id = firm and (t.status not in ('filed','verified','closed','cancelled') or (t.status = 'filed' and t.needs_verification))
+             union select t.client_group_id from tasks t where t.reviewer_id = me and t.firm_id = firm and (t.status not in ('filed','verified','closed','cancelled') or (t.status = 'filed' and t.needs_verification))
+             union select t.client_group_id from tasks t where t.signer_id = me and t.firm_id = firm and (t.status not in ('filed','verified','closed','cancelled') or (t.status = 'filed' and t.needs_verification)))))
+       and not (g.id = any (array(
+             select d.client_group_id from access_grants d where d.user_id = me and d.mode = 'deny' and d.revoked_at is null and (d.expires_at is null or d.expires_at > now()))));
+end $$;
 create function app_all_tasks() returns boolean language sql stable as
   $$ select app_system() or app_roles() && array['principal','partner','manager','admin'] $$;
 create function app_money() returns boolean language sql stable as

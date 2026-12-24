@@ -454,3 +454,11 @@ All read on 24 December 2026.
 ## 14. If you are the coding agent building this
 
 Start with 6.4 (the compliance calendar), 7 (the data model) and 10 (the build order). Build the spine before any integration. Assume no portal access for the first month and make the product useful anyway. Put the assistant's phone view and the partner's morning screen in the first release, because those two screens decide whether the firm keeps using it. When a requirement in this document conflicts with what you find in the live portal documentation, the live documentation wins, and tell the user which line of this file is now wrong.
+
+## 15. What has been built
+
+Phases 0, 1, 2 and 4 of section 10, part of phase 5 (enquiries, referrals and proposals), and phase 3 as manual status with evidence. There are no portal connections yet.
+
+- [Running it](docs/operations.md): try the demo, put it on a server, back it up
+- [Due dates](docs/due-dates.md): where each rule comes from and which to check first
+- [Security](docs/security.md), [incident runbook](docs/incident-runbook.md) and [data processing agreement outline](docs/data-processing-agreement.md)

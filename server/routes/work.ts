@@ -85,13 +85,18 @@ export function workRoutes(app: FastifyInstance): void {
 
   route(app, 'GET', '/api/morning', { roles: OFFICE }, async ({ t, user }) => {
     const count = (s: Slice) => `count(*) filter (where ${SLICES[s]})::int as ${s}`;
-    const counts = await t.one(`select ${(['due10', 'due10_risk', 'due10_ok', 'overdue', 'held', 'unverified', 'notices', 'blocked', 'in_review', 'staff_word'] as Slice[]).map(count).join(', ')},
-        count(*) filter (where ${WAITING_ON_ME.replaceAll('$U', '$1')})::int as waiting from work_items w`, [user.id]);
-    const days = await t.q(`select d::date::text as day, count(w.id) filter (where w.at_risk)::int as risk, count(w.id) filter (where not w.at_risk)::int as ok,
-          exists (select 1 from holidays h where h.day = d::date) or extract(dow from d)::int = any((select weekend_days from firms)::int[]) as off
-        from generate_series(app_today(), app_today() + 10, interval '1 day') d
-        left join work_items w on w.is_open and w.statutory_due = d::date group by d order by d`);
-    const risk = await t.q(`select w.* from work_items w where ${SLICES.due10_risk} or (${SLICES.overdue}) order by w.statutory_due, w.group_name limit 12`);
+    // One pass over the firm's work feeds the counts, the ten-day strip and the list.
+    const { counts, days, risk } = (await t.one(
+      `with w as materialized (select * from work_items)
+       select (select row_to_json(c) from (select ${(['due10', 'due10_risk', 'due10_ok', 'overdue', 'held', 'unverified', 'notices', 'blocked', 'in_review', 'staff_word'] as Slice[]).map(count).join(', ')},
+           count(*) filter (where ${WAITING_ON_ME.replaceAll('$U', '$1')})::int as waiting from w) c) as counts,
+         (select json_agg(x order by x.day) from (
+           select d::date::text as day, count(w.id) filter (where w.at_risk)::int as risk, count(w.id) filter (where not w.at_risk)::int as ok,
+             exists (select 1 from holidays h where h.day = d::date) or extract(dow from d)::int = any((select weekend_days from firms)::int[]) as off
+           from generate_series(app_today(), app_today() + 10, interval '1 day') d
+           left join w on w.is_open and w.statutory_due = d::date group by d) x) as days,
+         (select coalesce(json_agg(x order by x.statutory_due, x.group_name), '[]') from (
+           select * from w where ${SLICES.due10_risk} or (${SLICES.overdue}) order by w.statutory_due, w.group_name limit 12) x) as risk`, [user.id]))!;
     const load = await t.q('select l.*, u.name, u.roles from app_staff_load() l join users u on u.id = l.user_id order by l.minutes_7d::numeric / greatest(l.capacity, 1) desc, u.name');
     const documents = (await outstandingGroups(t, 7)).length;
     const fees = has(user, 'principal', 'partner', 'admin') ? await dueMoneyCount(t, 60) : null;

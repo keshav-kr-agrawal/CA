@@ -116,6 +116,15 @@ test('PDF text becomes searchable, within what each person may see', async () =>
   assert.equal((await F.as.partner2!.get('/api/documents?q=kaveri')).length, 0);
 });
 
+test('an imported tracker is not indexed and does not hold up documents behind it', async () => {
+  await F.as.desk!.ok('POST', '/api/import?filename=old-tracker.csv', Buffer.from('Name,PAN\nUnclaimed Traders,ABCPK1234L\n'), { 'content-type': 'application/x-tracker' });
+  await upload(F.as.article!, '/api/uploads', { task_id: task('GSTR-3B').task_id }, pdf('Godavari ledger'));
+  await indexDocuments(F.firmId);
+  assert.equal((await F.as.manager!.get('/api/documents?q=godavari')).length, 1);
+  const r = await owner.query("select text_status from documents where firm_id=$1 and source='import'", [F.firmId]);
+  assert.deepEqual(r.rows.map((x) => x.text_status), ['none']);
+});
+
 test('mail to the client address is filed under the client once, attachments and all', async () => {
   const to = (await F.as.manager!.get(`/api/clients/${c.id}/address`)).address;
   const raw = Buffer.from(['From: Asha <asha@example.test>', `To: ${to}`, 'Subject: Statement', 'Message-ID: <m1@example.test>', 'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary=b', '', '--b', 'Content-Type: text/plain', '', 'Please find attached', '--b', 'Content-Type: application/pdf; name="s.pdf"', 'Content-Disposition: attachment; filename="s.pdf"', 'Content-Transfer-Encoding: base64', '', pdf('Mailed').toString('base64'), '--b--', ''].join('\r\n'));

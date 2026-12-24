@@ -1,7 +1,7 @@
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
 import { pool } from './db.ts';
-import { tick } from './jobs.ts';
+import { stopJobs, tick } from './jobs.ts';
 
 const app = await buildApp();
 await app.listen({ port: config.port, host: config.host });
@@ -20,6 +20,7 @@ for (const s of ['SIGTERM', 'SIGINT'] as const)
   process.once(s, async () => {
     clearInterval(timer);
     await app.close();
+    await stopJobs();
     await pool.end();
     process.exit(0);
   });

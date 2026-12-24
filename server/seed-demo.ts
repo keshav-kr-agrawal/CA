@@ -5,6 +5,7 @@ import { createFirm } from './create-firm.ts';
 import { hashPassword } from './crypto.ts';
 import { pool, preAuth } from './db.ts';
 import { gstinCheckChar } from './domain/identifiers.ts';
+import { stopJobs } from './jobs.ts';
 
 /**
  * A made-up firm to look around in. Every name, PAN and number is invented.
@@ -176,4 +177,5 @@ console.log(`Demo firm ready. Password for everyone: ${PASSWORD}
   ${mail('latha')}   front desk
 A client's upload page: ${url}`);
 await app.close();
+await stopJobs();
 await pool.end();

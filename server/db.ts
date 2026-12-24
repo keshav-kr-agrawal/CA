@@ -4,7 +4,8 @@ import { config } from './config.ts';
 pg.types.setTypeParser(1082, (v) => v); // date stays 'YYYY-MM-DD'; a JS Date would shift it by the timezone
 pg.types.setTypeParser(20, Number); // bigint: counts and paise are far below 2^53
 
-export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 20 });
+// JIT compiles each query anew, which costs far more than these short queries take to run.
+export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 20, options: '-c jit=off' });
 
 export interface Ctx {
   firmId: string;

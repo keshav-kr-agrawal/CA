@@ -400,7 +400,9 @@ create table tasks (
 create unique index tasks_one_live on tasks (obligation_id) where status <> 'cancelled';
 create index on tasks (firm_id, assigned_to) where status not in ('filed','verified','closed','cancelled');
 create index on tasks (client_group_id);
-create index on tasks (reviewer_id) where status = 'in_review';
+create index on tasks (reviewer_id);
+create index on tasks (signer_id) where signer_id is not null;
+create index on tasks (assigned_to);
 create index on tasks (firm_id, due_on);
 
 alter table documents add foreign key (task_id) references tasks;
