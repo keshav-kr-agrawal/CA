@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'wouter';
 import { send, useData } from '../api.ts';
 import { day, hours, period, plural } from '../format.ts';
@@ -10,9 +10,14 @@ export function Team() {
   const work = useData('/api/work?slice=open&limit=1000');
   const [over, setOver] = useState('');
   const [assigning, setAssigning] = useState<any>(null);
+  const order = useRef<string[]>([]);
   if (!load.data || !work.data) return <Page title="Team load"><Loading of={load.data ? work : load} /></Page>;
   const rows = work.data.rows.filter((w: any) => w.task_id && ['not_started', 'in_progress', 'blocked'].includes(w.status));
-  const people = [...load.data.people].sort((a: any, b: any) => b.minutes_7d / (b.capacity || 1) - a.minutes_7d / (a.capacity || 1));
+  const byLoad = [...load.data.people].sort((a: any, b: any) => b.minutes_7d / (b.capacity || 1) - a.minutes_7d / (a.capacity || 1));
+  // Heaviest first when the page opens, then fixed: columns must not swap places under someone dragging a card.
+  if (!order.current.length) order.current = byLoad.map((p: any) => p.user_id);
+  const at = (p: any) => { const i = order.current.indexOf(p.user_id); return i < 0 ? 999 : i; };
+  const people = byLoad.sort((a: any, b: any) => at(a) - at(b));
   return (
     <Page title="Team load" note="Drag work from one person to another, or press Move. The mark on each bar is a full week.">
       <div className="board">{people.map((p: any) => {
