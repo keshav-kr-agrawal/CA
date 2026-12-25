@@ -4,21 +4,35 @@ export type Day = string;
 const utc = (d: Day) => new Date(`${d}T00:00:00Z`);
 const day = (d: Date): Day => d.toISOString().slice(0, 10);
 
-export const addDays = (d: Day, n: number): Day => {
+/** Every client of a firm asks about the same few hundred dates, so each answer is worked out once and kept. */
+function remember<A extends (string | number)[], R>(fn: (...a: A) => R): (...a: A) => R {
+  const seen = new Map<string, R>();
+  return (...a) => {
+    const key = a.join('|');
+    let r = seen.get(key);
+    if (r === undefined) {
+      if (seen.size > 20_000) seen.clear();
+      seen.set(key, (r = fn(...a)));
+    }
+    return r;
+  };
+}
+
+export const addDays = remember((d: Day, n: number): Day => {
   const x = utc(d);
   x.setUTCDate(x.getUTCDate() + n);
   return day(x);
-};
-export const weekday = (d: Day): number => utc(d).getUTCDay();
+});
+export const weekday = remember((d: Day): number => utc(d).getUTCDay());
 export const daysBetween = (a: Day, b: Day): number => Math.round((utc(b).getTime() - utc(a).getTime()) / 86400000);
 
 /** The given day of the month `months` after the month containing `d`, clamped to that month's length. */
-export function dayInMonth(d: Day, months: number, dayOfMonth: number): Day {
+export const dayInMonth = remember((d: Day, months: number, dayOfMonth: number): Day => {
   const x = utc(d);
   const last = new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + months + 1, 0));
   last.setUTCDate(Math.min(dayOfMonth, last.getUTCDate()));
   return day(last);
-}
+});
 
 export type Frequency = 'monthly' | 'quarterly' | 'half_yearly' | 'annual';
 export interface Period {
@@ -34,7 +48,7 @@ export const fyLabel = (startYear: number): string => `${startYear}-${String((st
 const SPAN: Record<Frequency, number> = { monthly: 1, quarterly: 3, half_yearly: 6, annual: 12 };
 
 /** Every period of this frequency that ends within [from, to], in order. */
-export function periodsEnding(freq: Frequency, from: Day, to: Day): Period[] {
+export const periodsEnding = remember((freq: Frequency, from: Day, to: Day): readonly Period[] => {
   const span = SPAN[freq];
   const out: Period[] = [];
   for (let y = fyStart(from); y <= fyStart(to); y++) {
@@ -48,7 +62,7 @@ export function periodsEnding(freq: Frequency, from: Day, to: Day): Period[] {
     }
   }
   return out;
-}
+});
 
 export interface WorkingCalendar {
   weekendDays: number[];

@@ -7,23 +7,28 @@ import { issueSetupLink } from '../auth.ts';
 import { config } from '../config.ts';
 import { STATE_NAMES } from '../domain/identifiers.ts';
 import { fail, found } from '../errors.ts';
-import { blank, dayString, route, text, uuid, type Role } from '../http.ts';
+import { blank, dayString, PERMISSIONS, PERMS, route, text, uuid, type Perm, type Role } from '../http.ts';
 import * as storage from '../storage.ts';
 import { tx } from '../db.ts';
+import { saveCheck } from '../jobs.ts';
 import { csv } from './billing.ts';
 
 const ADMIN: Role[] = ['principal'];
 const userInput = z.object({
   name: text(120), email: z.email(), phone: blank(text(20)), roles: z.array(z.enum(['principal', 'partner', 'manager', 'article', 'admin'])).min(1),
   icai_membership_no: blank(z.string().regex(/^\d{6}$/, 'A membership number is 6 digits')), designation: blank(text(80)), date_of_joining: blank(dayString),
+  overrides: z.partialRecord(z.enum(PERMS as [Perm, ...Perm[]]), z.boolean()).default({}),
   weekly_capacity_minutes: z.number().int().min(0).max(6000).default(2400), hourly_rate_paise: z.number().int().min(0).default(0),
 });
 const OPEN = `status not in ('filed','verified','closed','cancelled')`;
 
 export function adminRoutes(app: FastifyInstance): void {
   route(app, 'GET', '/api/users', { roles: ADMIN }, ({ t }) =>
-    t.q(`select id, name, email, phone, roles, icai_membership_no, designation, date_of_joining, status, left_on, weekly_capacity_minutes, hourly_rate_paise, mfa_enrolled, last_login_at, password_hash is not null as has_password,
-           (select count(*)::int from sessions s where s.user_id = u.id and s.revoked_at is null and s.expires_at > now()) sessions from users u order by status, name`));
+    t.q(`select id, name, email, phone, roles, overrides, icai_membership_no, designation, date_of_joining, status, left_on, weekly_capacity_minutes, hourly_rate_paise, mfa_enrolled, last_login_at, password_hash is not null as has_password,
+           array(select p from unnest($1::text[]) p, firms f where role_allows(u.roles, p, f.restrict_partners, f.front_desk_sees_all)) role_perms,
+           array(select p from unnest($1::text[]) p where user_can(u.id, p)) perms,
+           (select count(*)::int from sessions s where s.user_id = u.id and s.revoked_at is null and s.expires_at > now()) sessions from users u order by status, name`, [PERMS]));
+  route(app, 'GET', '/api/permissions', { roles: ADMIN }, async () => PERMISSIONS);
   route(app, 'POST', '/api/users', { roles: ADMIN, body: userInput }, async ({ t, body }) => {
     const id = randomUUID();
     await t.insert('users', { id, ...body });
@@ -31,6 +36,7 @@ export function adminRoutes(app: FastifyInstance): void {
   });
   route(app, 'PATCH', '/api/users/:id', { roles: ADMIN, body: userInput.partial() }, async ({ t, params, body, user }) => {
     if (params.id === user.id && body.roles && !body.roles.includes('principal')) fail(409, 'You cannot remove your own administrator role');
+    if (params.id === user.id) delete body.overrides;
     if (!(await t.update('users', params.id!, body))) fail(404, 'User not found');
   });
   route(app, 'POST', '/api/users/:id/reset', { roles: ADMIN, body: z.object({ authenticator: z.boolean().default(false) }) }, async ({ t, params, body }) => {
@@ -46,7 +52,7 @@ export function adminRoutes(app: FastifyInstance): void {
     if (id === body.hand_to) fail(422, 'Choose someone else to take over');
     const u = found(await t.one(`select * from users where id=$1 and status='active' for update`, [id]), 'User not found');
     const to = found(await t.one(`select * from users where id=$1 and status='active'`, [body.hand_to]), 'Choose an active member of staff to take over');
-    if (u.roles.includes('partner') && !to.roles.includes('partner') && (await t.one('select 1 from client_groups where primary_partner_id=$1', [id]))) fail(422, "A partner's clients have to go to another partner");
+    if (!to.roles.some((r: string) => r === 'partner' || r === 'principal') && (await t.one('select 1 from client_groups where primary_partner_id=$1', [id]))) fail(422, "These clients have to go to another CA or an admin");
     const moved = await t.run(`update tasks set assigned_to=$2, reviewer_id=nullif(reviewer_id,$2) where assigned_to=$1 and ${OPEN}`, [id, to.id]);
     await t.q(`update tasks set reviewer_id=case when assigned_to=$2 then null else $2 end where reviewer_id=$1 and ${OPEN}`, [id, to.id]);
     await t.q(`update tasks set signer_id=$2 where signer_id=$1 and ${OPEN}`, [id, to.id]);
@@ -100,7 +106,15 @@ export function adminRoutes(app: FastifyInstance): void {
      order by l.id desc`;
   const auditArgs = (q: z.output<typeof auditQuery>) => [q.user ?? null, q.group ?? null, q.action ?? null, q.from ?? null, q.to ?? null, q.before ?? null];
   route(app, 'GET', '/api/audit', { roles: ADMIN, query: auditQuery }, ({ t, query }) => t.q(`${auditSql} limit 200`, auditArgs(query)));
-  route(app, 'GET', '/api/audit/verify', { roles: ADMIN }, ({ t }) => t.one('select * from audit_verify()'));
+  // Opening the page checks the newest entries; the nightly job, and the button, check every one.
+  route(app, 'GET', '/api/audit/verify', { roles: ADMIN, query: z.object({ full: z.enum(['1']).optional() }) }, async ({ t, query }) => {
+    if (query.full) await saveCheck(t, await t.one('select * from audit_verify()'));
+    return { ...(await t.one('select * from audit_verify(20000)')), last_full: (await t.one('select entries, broken_at, checked_at from audit_checks')) ?? null };
+  });
+
+  // ---- long work under way
+  route(app, 'GET', '/api/jobs', {}, ({ t }) => t.q(`select b.id, b.kind, b.label, b.state, b.total, b.done, b.result, b.error, b.created_at, b.finished_at, u.name by from bulk_jobs b left join users u on u.id = b.created_by
+      where b.state in ('queued','running') or b.finished_at > now() - interval '1 day' order by b.created_at desc limit 20`));
   route(app, 'GET', '/api/audit.csv', { roles: ADMIN, query: auditQuery }, async ({ t, query, reply }) => {
     const rows = await t.q(`${auditSql} limit 200000`, auditArgs(query));
     await t.event('export', 'audit_log', null, query.group ?? null, { rows: rows.length });
@@ -110,7 +124,7 @@ export function adminRoutes(app: FastifyInstance): void {
   });
 
   // ---- everything held about one client, in a form another system can read
-  route(app, 'GET', '/api/clients/:id/export', { roles: ['principal', 'partner'] }, async ({ t, params, reply }) => {
+  route(app, 'GET', '/api/clients/:id/export', { can: 'export' }, async ({ t, params, reply }) => {
     const id = params.id!;
     const g = found(await t.one('select * from client_groups where id=$1', [id]), 'Client not found');
     const data: Record<string, unknown> = { exported_at: new Date().toISOString(), client: g };

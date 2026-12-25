@@ -70,6 +70,15 @@ export class Tx {
     await this.set('app.system', '');
     return r;
   }
+  /** Inside firm-wide work, look at something with only what the person behind it may see. */
+  async asPerson<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.ctx.userId) return fn();
+    const was = (await this.one<{ v: string | null }>(`select current_setting('app.system', true) v`))!.v ?? '';
+    await this.set('app.system', '');
+    const r = await fn();
+    await this.set('app.system', was);
+    return r;
+  }
   async today(): Promise<string> {
     return (await this.one<{ d: string }>('select app_today() d'))!.d;
   }

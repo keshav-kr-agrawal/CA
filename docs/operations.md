@@ -16,8 +16,8 @@ Open http://localhost:8080. The demo password is `demo practice 2026` for everyo
 
 | Email | Role |
 |---|---|
-| meera@demo.example | Managing partner, sees everything |
-| rohan@demo.example | Partner, sees only their own clients |
+| meera@demo.example | Admin, sees everything |
+| rohan@demo.example | CA, sees only their own clients |
 | farah@demo.example, nikhil@demo.example | Managers |
 | kavya@demo.example (also arjun, sana, dev) | Article assistants; use a phone-sized window |
 | latha@demo.example | Front desk |
@@ -48,15 +48,29 @@ docker compose up -d --build
 docker compose run --rm migrate node server/create-firm.ts "Firm name" "Maharashtra" "Administrator name" admin@firm.example
 ```
 
-For a firm that wants its own copy, give it its own server. Several firms can also share one installation, each with its own key.
+Repeat step 5 for every firm. Firms share the installation but nothing else: each has its own people, clients and document key, and the database refuses to show one firm's rows to another. A firm that wants its own copy can have its own server.
+
+List the firms, or stop one from being used and start it again. Stopping signs everyone out, kills client links and sends nothing. It deletes nothing.
+
+```bash
+docker compose run --rm migrate node server/firms.ts
+```
+
+```bash
+docker compose run --rm migrate node server/firms.ts suspend FIRM_ID "Reason"
+```
+
+```bash
+docker compose run --rm migrate node server/firms.ts resume FIRM_ID
+```
 
 To update, take a backup, get the new code, then run `docker compose up -d --build` again. Database changes apply themselves.
 
 ## First week in a new firm
 
 1. **Due dates:** check and confirm every rule. Start with the list at the end of [due-dates.md](due-dates.md). Enter current extensions and the firm's State holidays.
-2. **Settings:** add people. Confirm the retention periods with an adviser, and write the privacy notice.
-3. **Import:** bring in the existing tracker as CSV or Excel, one partner's clients at a time. A preview shows what will happen first.
+2. **Settings:** add people. Tick Admin for everyone who needs full access; there is no limit. For everyone else, choose a role and switch single permissions on or off where the role does not fit. Confirm the retention periods with an adviser, and write the privacy notice.
+3. **Import:** bring in the existing tracker as CSV or Excel, one CA's clients at a time, up to 200,000 rows a file. A preview shows what will happen first. Large files are saved in the background. To give clients to someone else later, filter the Clients page and press Allocate.
 4. **Each client:** record the signed engagement letter and the portal authorisation. Work is held until both are there.
 
 ## Email
@@ -121,14 +135,21 @@ The restore refuses to run if there is anything in the target. The last command 
 npm run typecheck && npm run build && npm test
 ```
 
-`scripts/load-check.ts` times the main screens with 2,000 entities and 61 people. Give it an empty, migrated database.
+`scripts/load-check.ts` fills an empty, migrated database with one large firm (100,000 clients unless you set `CLIENTS`) and times the main screens. Filling takes about three minutes. Run again on the same database, it only measures.
 
 Measured on a 4-core, 15 GB machine with the app and database together. Network time is not included.
 
-| 2,000 entities, about 8,000 open filings | Typical |
+| 100,000 clients, 160,000 open filings, 61 people | Typical |
 |---|---|
-| Morning screen, administrator | 0.19 s |
-| Work list of 500, administrator | 0.18 s |
-| My work, assistant | 0.02 s |
-| Task page, assistant | 0.03 s |
-| 61 people loading pages without a pause | 0.47 s each; 95 in 100 under 0.9 s |
+| Morning screen | 0.34 s for an admin, 0.30 s for a CA with 16,667 clients |
+| Status board | 0.18 s for an admin, 0.10 s for a CA |
+| Clients, first page | 0.03 s for an admin, 0.18 s for a CA |
+| Search by name, PAN or GSTIN | 0.02 s for an admin, 0.21 s for a CA |
+| Work list | 0.06 s for an admin, 0.22 s for a CA |
+| Assistant's own work | 0.06 s |
+| 61 people, each opening a screen every 2 seconds | 0.06 s; 95 in 100 under 0.6 s |
+| Giving 16,667 clients to another CA | 6 s, in the background |
+| Importing 5,000 clients with their calendars | 20 s, in the background |
+| First calendar for the whole firm | 130 s, in the background |
+
+The test firm is new, so it has open filings but little history, few documents and few invoices. Run your own check as real data grows.

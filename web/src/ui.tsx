@@ -1,11 +1,11 @@
-import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ApiError, useUpload } from './api.ts';
+import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ApiError, useData, useDebounced, useUpload } from './api.ts';
 import { size } from './format.ts';
 
 export interface Me {
-  user: { id: string; name: string; roles: string[] };
+  user: { id: string; name: string; roles: string[]; perms: string[] };
   firm: any;
-  people: { id: string; name: string; roles: string[]; status: string }[];
+  people: { id: string; name: string; roles: string[]; status: string; approver: boolean }[];
   today: string;
   session: string;
   mail: { email: boolean; inbound: string };
@@ -15,7 +15,12 @@ export const useMe = () => useContext(MeContext);
 export const useCan = () => {
   const { user } = useMe();
   const has = (...r: string[]) => user.roles.some((x) => r.includes(x));
-  return { office: has('principal', 'partner', 'manager', 'admin'), lead: has('principal', 'partner', 'manager'), partner: has('principal', 'partner'), money: has('principal', 'partner', 'admin'), principal: has('principal') };
+  const may = (p: string) => user.perms.includes(p);
+  // What the server allows. A button hidden here is also refused there.
+  return {
+    admin: has('principal'), partner: has('principal', 'partner'), office: has('principal', 'partner', 'manager', 'admin') || may('assign_work') || may('see_all_clients'),
+    add: may('add_clients'), edit: may('edit_clients'), share: may('share_clients'), assign: may('assign_work'), approve: may('approve_work'), message: may('message_clients'), fees: may('fees'), export: may('export'), dates: may('due_dates'), all: may('see_all_clients'),
+  };
 };
 
 // ---- notices that appear after an action
@@ -114,10 +119,52 @@ export function Select({ label, hint, options, empty, ...p }: { label: string; n
   return <Field label={label} hint={hint}><select {...p}>{empty !== undefined && <option value="">{empty}</option>}{(Array.isArray(options) ? options : Object.entries(options)).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></Field>;
 }
 export const Check = ({ label, hint, ...p }: { label: ReactNode; hint?: ReactNode; name: string } & React.InputHTMLAttributes<HTMLInputElement>) => <label className="check"><input type="checkbox" {...p} /><span>{label}{hint && <small>{hint}</small>}</span></label>;
-export function Person({ label = 'Person', name, roles, empty, defaultValue, required }: { label?: string; name: string; roles?: string[]; empty?: string; defaultValue?: string | null; required?: boolean }) {
+export function Person({ label = 'Person', name, roles, approver, empty, defaultValue, required }: { label?: string; name: string; roles?: string[]; approver?: boolean; empty?: string; defaultValue?: string | null; required?: boolean }) {
   const { people } = useMe();
-  const list = people.filter((p) => p.status === 'active' && (!roles || p.roles.some((r) => roles.includes(r))));
+  const list = people.filter((p) => p.status === 'active' && (!roles || p.roles.some((r) => roles.includes(r))) && (!approver || p.approver));
   return <Select label={label} name={name} empty={empty ?? 'Choose'} required={required} defaultValue={defaultValue ?? ''} options={list.map((p) => [p.id, p.name])} />;
+}
+
+/** Finds one client, or one entity inside a client, by typing part of a name, PAN or GSTIN. A firm can have lakhs, so nothing is listed in full. */
+export interface Pick { id: string; name: string; client?: string; client_group_id?: string }
+export const pickName = (p: Pick | null | undefined) => (!p ? '' : !p.client || p.client === p.name ? p.name : `${p.name} (${p.client})`);
+export function ClientPick({ label, name, kind = 'client', group, required, value, onPick, hint, placeholder = 'Type a name, PAN or GSTIN' }: { label: string; name?: string; kind?: 'client' | 'entity'; group?: string; required?: boolean; value?: Pick | null; onPick?: (p: Pick | null) => void; hint?: ReactNode; placeholder?: string }) {
+  const [picked, setPicked] = useState<Pick | null>(value ?? null);
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState(0);
+  const dq = useDebounced(q, 200);
+  const r = useData<Pick[]>(open || group ? `/api/pick?kind=${kind}&q=${encodeURIComponent(open ? dq : '')}${group ? `&group=${group}` : ''}` : null);
+  const list = r.data ?? [];
+  const choose = (p: Pick | null) => { setPicked(p); setOpen(false); setQ(''); onPick?.(p); };
+  // A client with a single entity needs no choosing.
+  useEffect(() => { if (group && !picked && !open && list.length === 1) choose(list[0]!); }, [r.data]);
+  const id = useId();
+  return (
+    <div className="field picker"><label htmlFor={id}>{label}</label>
+      <input id={id} role="combobox" aria-expanded={open} aria-controls={`${id}-list`} autoComplete="off" required={required} placeholder={placeholder} value={open ? q : pickName(picked)}
+        onFocus={() => { setOpen(true); setAt(0); }} onBlur={() => { setOpen(false); setQ(''); }} onChange={(e) => { setQ(e.target.value); setAt(0); setOpen(true); if (!e.target.value && picked) { setPicked(null); onPick?.(null); } }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setAt((a) => Math.min(list.length - 1, a + 1)); } else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((a) => Math.max(0, a - 1)); }
+          else if (e.key === 'Enter' && open) { e.preventDefault(); if (dq === q && list[at]) choose(list[at]!); } else if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); setOpen(false); setQ(''); }
+        }} />
+      {name && <input type="hidden" name={name} value={picked?.id ?? ''} />}
+      {open && <div className="options" role="listbox" id={`${id}-list`}>
+        {picked && !required && <button type="button" role="option" aria-selected={false} className="muted" onMouseDown={(e) => { e.preventDefault(); choose(null); }}>None</button>}
+        {list.map((p, i) => <button type="button" key={p.id} role="option" aria-selected={i === at} className={i === at ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); choose(p); (document.activeElement as HTMLElement)?.blur(); }}>{pickName(p)}</button>)}
+        {!list.length && <p className="small muted">{r.data ? 'No client you can see matches.' : 'Looking…'}</p>}
+        {list.length === 20 && <p className="small muted">Keep typing to narrow this down.</p>}
+      </div>}
+      {hint && <small>{hint}</small>}
+    </div>
+  );
+}
+export const count = (n: number) => n.toLocaleString('en-IN');
+/** Without a total, "older" is offered for as long as pages come back full. */
+export function Pager({ page, size: per, total, got, go }: { page: number; size: number; total?: number; got: number; go: (page: number) => void }) {
+  const more = total === undefined ? got === per : (page + 1) * per < total;
+  if (!page && !more) return null;
+  return <nav className="pager" aria-label="Pages"><Button disabled={!page} onClick={() => { go(page - 1); window.scrollTo(0, 0); }}>Previous</Button><span className="muted">{count(page * per + 1)} to {count(page * per + got)}{total !== undefined && ` of ${count(total)}`}</span><Button disabled={!more} onClick={() => { go(page + 1); window.scrollTo(0, 0); }}>Next</Button></nav>;
 }
 
 // ---- status. How we know something is always visible: solid for evidence, dashed for someone's word.

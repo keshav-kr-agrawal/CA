@@ -122,6 +122,8 @@ export interface Due {
   internal_due: Day;
 }
 
+const grouped = new WeakMap<Rule[], Map<string, Rule[]>>();
+
 /** Everything the entity owes with a statutory date in [from, to]. Pure: the same inputs always give the same calendar. */
 export function computeDues(input: {
   rules: Rule[];
@@ -134,8 +136,8 @@ export function computeDues(input: {
   to: Day;
 }): Due[] {
   const { entity, calendar } = input;
-  const byCode = new Map<string, Rule[]>();
-  for (const r of input.rules) byCode.set(r.code, [...(byCode.get(r.code) ?? []), r]);
+  const byCode = grouped.get(input.rules) ?? Map.groupBy(input.rules, (r) => r.code);
+  grouped.set(input.rules, byCode);
   const out: Due[] = [];
   for (const [code, versions] of byCode) {
     const override = input.overrides.get(code);

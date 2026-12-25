@@ -140,7 +140,7 @@ export function authRoutes(app: FastifyInstance): void {
 
   route(app, 'GET', '/api/me', {}, async ({ t, user, req }) => {
     const firm = await t.one('select legal_name, state, lead_days, settings, restrict_partners, front_desk_sees_all from firms');
-    const people = await t.q(`select id, name, roles, designation, status from users order by status, name`);
+    const people = await t.q(`select id, name, roles, designation, status, user_can(id, 'approve_work') approver from users order by status, name`);
     return { user, firm, people, today: await t.today(), session: req.session!.id, mail: { email: !!config.smtpUrl, inbound: config.inboundDomain } };
   });
 

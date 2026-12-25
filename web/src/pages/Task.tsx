@@ -23,14 +23,14 @@ export function TaskPage({ id }: { id: string }) {
   if (!d) return <Page title="Task"><Loading of={r} /></Page>;
   const { item: w, task, checklist, versions, reviews, filing } = d;
   const api = (path: string) => `/api/tasks/${id}/${path}`;
-  const mine = w.assigned_to === user.id || can.lead;
+  const mine = w.assigned_to === user.id || can.approve;
   const open = ['not_started', 'in_progress', 'blocked'].includes(w.status);
   const lastReturn = reviews.filter((x: any) => x.action === 'returned').at(-1);
   const progress = (body: object, done: string) => () => act(() => send('POST', api('progress'), body), done);
 
   return (
     <Page title={`${w.title}${w.period_key ? `, ${period(w.period_key)}` : ''}`} note={<><Link href={`/clients/${w.client_group_id}`}>{w.entity_name}</Link>{w.registration && <> · <Mono>{w.registration}</Mono></>}</>}
-      actions={<><Status w={w} />{can.office && w.is_open && <Button onClick={() => setAssigning(true)}>Assign</Button>}{open && mine && w.status !== 'blocked' && <Button onClick={() => setBlocking(true)}>Blocked</Button>}</>}>
+      actions={<><Status w={w} />{can.assign && w.is_open && <Button onClick={() => setAssigning(true)}>Assign</Button>}{open && mine && w.status !== 'blocked' && <Button onClick={() => setBlocking(true)}>Blocked</Button>}</>}>
       {w.status === 'blocked' && <div className="banner risk"><b>Blocked:</b> {w.blocked_reason} {mine && <Button kind="quiet" onClick={progress({ to: 'in_progress' }, 'Unblocked')}>It is unblocked</Button>}</div>}
       {open && lastReturn && lastReturn.version === w.current_version && <div className="banner"><b>{lastReturn.reviewer_name} sent version {lastReturn.version} back:</b> <span style={{ whiteSpace: 'pre-wrap' }}>{lastReturn.comments}</span></div>}
       <div className="split">
@@ -41,7 +41,7 @@ export function TaskPage({ id }: { id: string }) {
           {w.status === 'approved' && <Filing d={d} api={api} today={today} />}
           {w.status === 'filed' && w.verification_status === 'pending' && <div className="next" id="file"><h2>Next: verify the return</h2><p>It is filed but not verified. The department treats an unverified return as not filed.</p>
             <Form submit="Record verification" done="Verified" onSave={(v) => send('POST', api('verify'), v)}><div className="cols"><Select label="How" name="method" options={Object.fromEntries(['Aadhaar OTP', 'Net banking', 'Bank account EVC', 'DSC', 'ITR-V posted to CPC'].map((x) => [x, x]))} /><Input label="Date" name="verified_on" type="date" max={today} defaultValue={today} required /></div></Form></div>}
-          {filing && <Section title="Filing"><div className="panel"><Evidence f={filing} doc={d.documents.find((x: any) => x.id === filing.evidence_document_id)} />{can.office && <div className="row" style={{ marginTop: '.8rem' }}><ActionButton run={() => send('POST', api('tell-client'))} done={(x) => (x.channel === 'email' ? 'Email queued' : <>Ready to send. <Link href="/chase?tab=outbox">Open the outbox</Link></>)}>Tell the client</ActionButton>{can.lead && <Popup label="Reopen" title="Reopen this work">{(close) => <Form submit="Reopen" kind="danger" after={close} done="Reopened" onSave={(v) => send('POST', api('reopen'), v)}><Select label="Reason" name="cause" options={{ defect_raised: 'The department raised a defect', notice_received: 'A notice arrived about this filing', recorded_in_error: 'The filing was recorded by mistake' }} /><Text label="Details" name="note" required /></Form>}</Popup>}</div>}</div></Section>}
+          {filing && <Section title="Filing"><div className="panel"><Evidence f={filing} doc={d.documents.find((x: any) => x.id === filing.evidence_document_id)} />{can.message && <div className="row" style={{ marginTop: '.8rem' }}><ActionButton run={() => send('POST', api('tell-client'))} done={(x) => (x.channel === 'email' ? 'Email queued' : <>Ready to send. <Link href="/chase?tab=outbox">Open the outbox</Link></>)}>Tell the client</ActionButton>{can.approve && <Popup label="Reopen" title="Reopen this work">{(close) => <Form submit="Reopen" kind="danger" after={close} done="Reopened" onSave={(v) => send('POST', api('reopen'), v)}><Select label="Reason" name="cause" options={{ defect_raised: 'The department raised a defect', notice_received: 'A notice arrived about this filing', recorded_in_error: 'The filing was recorded by mistake' }} /><Text label="Details" name="note" required /></Form>}</Popup>}</div>}</div></Section>}
 
           <Section title="Documents needed" actions={<Popup label="Add item" title="Add to the checklist" kind="quiet">{(close) => <Form after={close} onSave={(v) => send('POST', api('checklist'), v)}><Input label="Document" name="label" required /><Check name="required" label="Required before review" defaultChecked /></Form>}</Popup>}>
             {checklist.length ? <ul className="plain-list panel">{checklist.map((c: any) => <Item key={c.id} c={c} d={d} can={can} open={open} />)}</ul> : <Empty>This work needs no documents from the client.</Empty>}
@@ -72,7 +72,7 @@ export function TaskPage({ id }: { id: string }) {
 
           {(w.requires_udin || d.udins.length > 0) && <Udin d={d} api={api} today={today} />}
           <Section title="Client contacts">{d.contacts.length ? <ul className="plain-list panel">{d.contacts.map((c: any) => <li key={c.id}><b>{c.name}</b> <span className="muted small">{c.role}</span><div className="small">{c.phone && <a href={`tel:${c.phone}`}>{c.phone}</a>} {c.whatsapp && !c.phone && <a href={`tel:${c.whatsapp}`}>{c.whatsapp}</a>} {c.email}</div></li>)}</ul> : <Empty>None recorded.</Empty>}</Section>
-          {can.lead && open && <Popup label="Cancel this work" title="Cancel this work" kind="quiet">{(close) => <Form submit="Cancel the work" kind="danger" onSave={async (v) => { await send('POST', api('progress'), { to: 'cancelled', reason: v.reason }); close(); nav('/work'); }}><p>The obligation is marked as not owed. This is recorded with your name.</p><Text label="Why" name="reason" required /></Form>}</Popup>}
+          {can.assign && open && <Popup label="Cancel this work" title="Cancel this work" kind="quiet">{(close) => <Form submit="Cancel the work" kind="danger" onSave={async (v) => { await send('POST', api('progress'), { to: 'cancelled', reason: v.reason }); close(); nav('/work'); }}><p>The obligation is marked as not owed. This is recorded with your name.</p><Text label="Why" name="reason" required /></Form>}</Popup>}
         </aside>
       </div>
       {blocking && <BlockDialog id={id} onClose={() => setBlocking(false)} />}
@@ -97,8 +97,8 @@ function Item({ c, d, can, open }: { c: any; d: any; can: any; open: boolean }) 
         {['not_asked', 'asked', 'rejected'].includes(c.state) && <Popup label="Have it already" title={`${c.label} received`} kind="quiet">{(close) => <Form submit="Mark as received" after={close} onSave={(v) => set({ to: 'received', document_id: v.document_id || null })}><Select label="Which file is it?" name="document_id" empty="It is on paper, or not uploaded" options={loose.map((x: any) => [x.id, x.filename])} /></Form>}</Popup>}
         {c.state === 'not_asked' && <ActionButton kind="quiet" run={() => set({ to: 'asked' })}>Mark as asked</ActionButton>}
         {c.state === 'received' && <Popup label="Send back" title={`What is wrong with ${c.label.toLowerCase()}?`} kind="quiet">{(close) => <Form submit="Send back" after={close} onSave={(v) => set({ to: 'rejected', reason: v.reason })}><Input label="The client will see this" name="reason" required placeholder="Page 3 is missing" /></Form>}</Popup>}
-        {can.lead && !['received', 'waived'].includes(c.state) && <Popup label="Waive" title={`Do without ${c.label.toLowerCase()}?`} kind="quiet">{(close) => <Form submit="Waive" after={close} onSave={(v) => set({ to: 'waived', reason: v.reason })}><Input label="Why it is not needed" name="reason" required hint="Recorded with your name and shown to the reviewer." /></Form>}</Popup>}
-        {c.state === 'waived' && can.lead && <ActionButton kind="quiet" run={() => set({ to: 'not_asked' })}>Ask for it after all</ActionButton>}
+        {can.approve && !['received', 'waived'].includes(c.state) && <Popup label="Waive" title={`Do without ${c.label.toLowerCase()}?`} kind="quiet">{(close) => <Form submit="Waive" after={close} onSave={(v) => set({ to: 'waived', reason: v.reason })}><Input label="Why it is not needed" name="reason" required hint="Recorded with your name and shown to the reviewer." /></Form>}</Popup>}
+        {c.state === 'waived' && can.approve && <ActionButton kind="quiet" run={() => set({ to: 'not_asked' })}>Ask for it after all</ActionButton>}
       </div>}
     </li>
   );
@@ -138,7 +138,7 @@ function Review({ d, api, user, can }: { d: any; api: (p: string) => string; use
   const v = d.versions.at(-1);
   const sign = w.review_stage === 'sign';
   const named = sign ? w.signer_id : w.reviewer_id;
-  const allowed = v.submitted_by !== user.id && (named ? named === user.id || can.principal : can.lead);
+  const allowed = v.submitted_by !== user.id && (named ? (named === user.id && can.approve) || can.admin : can.approve);
   const waived = d.checklist.filter((c: any) => c.state === 'waived');
   const optional = d.checklist.filter((c: any) => !c.required && !['received', 'waived'].includes(c.state));
   const last = d.reviews.at(-1);
@@ -153,9 +153,9 @@ function Review({ d, api, user, can }: { d: any; api: (p: string) => string; use
       <h3>Waived documents</h3>{waived.length ? <ul className="small">{waived.map((c: any) => <li key={c.id}>{c.label}: {c.waived_reason} ({c.waived_by_name})</li>)}</ul> : <p className="small muted">None.</p>}
       {optional.length > 0 && <p className="small muted">Optional and not received: {optional.map((c: any) => c.label).join(', ')}.</p>}
       {d.actions.some((a: any) => a.status === 'requested') && <p className="small wait-text">Still waiting for the client: {d.actions.filter((a: any) => a.status === 'requested').map((a: any) => STEP[a.kind]).join(', ')}.</p>}
-      {allowed || can.partner ? (
+      {allowed || (can.partner && can.approve) ? (
         <Form submit={action === 'approved' ? (sign ? 'Sign off' : 'Approve') : action === 'returned' ? 'Send back' : 'Record that review was skipped'} kind={action === 'approved' ? 'main' : 'danger'} done={action === 'approved' ? 'Approved' : action === 'returned' ? 'Sent back' : 'Recorded'} onSave={(x) => send('POST', api('review'), { version: v.version, action, comments: x.comments, shown })}>
-          <div className="row" role="radiogroup" aria-label="Decision" style={{ margin: '.8rem 0' }}>{([['approved', sign ? 'Sign off' : 'Approve'], ['returned', 'Send back'], ...(can.partner && !allowed ? [['review_skipped', 'Accept without a second review']] : [])] as [typeof action, string][]).filter(([a]) => allowed || a === 'review_skipped').map(([a, l]) => <label key={a} className="check"><input type="radio" name="decision" checked={action === a || (!allowed && a === 'review_skipped')} onChange={() => setAction(a)} /><span>{l}</span></label>)}</div>
+          <div className="row" role="radiogroup" aria-label="Decision" style={{ margin: '.8rem 0' }}>{([['approved', sign ? 'Sign off' : 'Approve'], ['returned', 'Send back'], ...((can.partner && can.approve) && !allowed ? [['review_skipped', 'Accept without a second review']] : [])] as [typeof action, string][]).filter(([a]) => allowed || a === 'review_skipped').map(([a, l]) => <label key={a} className="check"><input type="radio" name="decision" checked={action === a || (!allowed && a === 'review_skipped')} onChange={() => setAction(a)} /><span>{l}</span></label>)}</div>
           <Text label={action === 'approved' ? 'Comment (optional)' : action === 'returned' ? 'What has to be corrected' : 'Why there is no second review'} name="comments" key={action} required={action !== 'approved'} onFocus={() => !allowed && setAction('review_skipped')} />
         </Form>
       ) : <p className="muted">Waiting for {sign ? w.signer : (w.reviewer ?? 'a manager or partner')}.</p>}

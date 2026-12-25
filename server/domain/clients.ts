@@ -57,7 +57,7 @@ export function checkEntity(e: Pick<EntityInput, 'pan' | 'entity_type' | 'legal_
 /** Refuses a duplicate PAN. Names the existing client only to someone who may already see it. */
 export async function refuseDuplicatePan(t: Tx, pan: string | null, exceptEntity?: string): Promise<void> {
   if (!pan || !isPan(pan)) return;
-  const [m] = await t.q('select * from app_identifier_lookup($1)', [pan]);
+  const [m] = await t.asPerson(() => t.q('select * from app_identifier_lookup($1)', [pan]));
   if (!m || (m.visible && m.entity_id === exceptEntity)) return;
   fail(409, m.visible
     ? `PAN ${pan} is already on file as ${m.legal_name}. Add to that client instead. A proprietorship and its owner share one PAN and are one entity.`

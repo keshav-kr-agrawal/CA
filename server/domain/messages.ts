@@ -45,7 +45,7 @@ export type ChaseOutcome = { group_id: string; name: string; result: 'queued' | 
 
 /** One action, any number of clients: ask for everything still outstanding, on the channel each client reads. */
 export async function chase(t: Tx, groupIds: string[], by?: string): Promise<ChaseOutcome[]> {
-  const outstanding = new Map((await outstandingGroups(t)).map((g) => [g.id as string, g]));
+  const outstanding = new Map((await outstandingGroups(t, groupIds)).map((g) => [g.id as string, g]));
   const { text, firm } = await template(t, 'chase');
   const out: ChaseOutcome[] = [];
   for (const id of groupIds) {

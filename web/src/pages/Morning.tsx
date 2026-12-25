@@ -1,7 +1,7 @@
 import { Link } from 'wouter';
 import { useData } from '../api.ts';
 import { day, hours, period, plural, relative } from '../format.ts';
-import { Empty, Load, Loading, Page, Section, useCan, useMe } from '../ui.tsx';
+import { count, Empty, Load, Loading, Page, Section, useCan, useMe } from '../ui.tsx';
 
 /** Three questions, answered without asking anyone: what is due, what will miss, who is overloaded. */
 export function Morning() {
@@ -14,14 +14,14 @@ export function Morning() {
   const max = Math.max(1, ...m.days.map((d: any) => d.risk + d.ok));
   const over = m.load.filter((l: any) => l.over_capacity);
   const busy = m.load.filter((l: any) => l.open_tasks > 0);
-  const tally = (n: number, label: string, to: string) => <Link href={to} className={n ? '' : 'zero'}><b>{n}</b><span>{label}</span></Link>;
+  const tally = (n: number, label: string, to: string) => <Link href={to} className={n ? '' : 'zero'}><b>{count(n)}</b><span>{label}</span></Link>;
   return (
     <Page title={`Good morning, ${user.name.split(' ')[0]}`} note={new Date(`${today}T00:00:00Z`).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}>
-      {m.unconfirmedRules > 0 && can.lead && <div className="banner">{plural(m.unconfirmedRules, 'due-date rule has', 'due-date rules have')} not been checked by anyone at the firm. <Link href="/due-dates">Check them against the current notifications</Link> before relying on these dates.</div>}
+      {m.unconfirmedRules > 0 && can.dates && <div className="banner">{plural(m.unconfirmedRules, 'due-date rule has', 'due-date rules have')} not been checked by anyone at the firm. <Link href="/due-dates">Check them against the current notifications</Link> before relying on these dates.</div>}
 
       <Section title="What is due in the next ten days?">
         <div className="panel">
-          <div className="answer"><Link href="/work?slice=due10"><strong>{c.due10}</strong></Link><span>{c.due10 ? <>due by statute. <Link href="/work?slice=due10_ok">{c.due10_ok} on track</Link>, <Link href="/work?slice=due10_risk" className={c.due10_risk ? 'risk-text' : ''}>{c.due10_risk} at risk</Link>.</> : 'Nothing falls due.'}{c.overdue > 0 && <> <Link href="/work?slice=overdue" className="risk-text">{c.overdue} already past the date.</Link></>}</span></div>
+          <div className="answer"><Link href="/work?slice=due10"><strong>{count(c.due10)}</strong></Link><span>{c.due10 ? <>due by statute. <Link href="/work?slice=due10_ok">{count(c.due10_ok)} on track</Link>, <Link href="/work?slice=due10_risk" className={c.due10_risk ? 'risk-text' : ''}>{count(c.due10_risk)} at risk</Link>.</> : 'Nothing falls due.'}{c.overdue > 0 && <> <Link href="/work?slice=overdue" className="risk-text">{count(c.overdue)} already past the date.</Link></>}</span></div>
           <div className="strip" style={{ marginTop: '.8rem' }}>
             {m.days.map((d: any) => (
               <Link key={d.day} href={`/work?day=${d.day}`} className={d.off ? 'off' : ''} aria-label={`${day(d.day)}: ${d.risk + d.ok} due, ${d.risk} at risk`}>
@@ -36,7 +36,7 @@ export function Morning() {
       </Section>
 
       <div className="split">
-        <Section title="Which of those will miss?" actions={c.due10_risk + c.overdue > m.risk.length && <Link href="/work?slice=due10_risk">All {c.due10_risk} at risk</Link>}>
+        <Section title="Which of those will miss?" actions={c.due10_risk + c.overdue > m.risk.length && <Link href="/work?slice=due10_risk">All {count(c.due10_risk)} at risk</Link>}>
           {m.risk.length ? <ul className="plain-list panel">{m.risk.map((w: any) => (
             <li key={w.id}><div className="between"><Link href={w.task_id ? `/t/${w.task_id}` : `/clients/${w.client_group_id}`}><b>{w.group_name}</b>: {w.title}{w.period_key && `, ${period(w.period_key)}`}</Link><span className="nowrap small">{day(w.statutory_due)}, {relative(w.statutory_due, today)}</span></div>
               <p className="small"><span className="risk-text">{w.risk_reasons.join('. ')}</span>{(w.assignee || w.registration) && <span className="muted"> · {[w.assignee, w.registration].filter(Boolean).join(' · ')}</span>}</p></li>

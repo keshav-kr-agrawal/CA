@@ -62,9 +62,9 @@ test('import reads a messy tracker: finds the header, merges GSTINs of one PAN, 
   assert.equal(up.header, 2);
   assert.deepEqual(up.mapping, { name: 1, pan: 2, gstin: 3, group: 4, phone: 5, manager: 6, email: 7 });
   const opts = { dry_run: true, header: up.header, mapping: up.mapping, partner_id: F.ids.partner, manager_id: F.ids.manager, state: 'Maharashtra', track_from: TODAY, letters_on_record: true, authorisations_on_record: true };
-  const before = (await F.as.desk!.get('/api/clients')).length;
+  const before = (await F.as.desk!.get('/api/clients')).total;
   const dry = await F.as.desk!.post(`/api/import/${up.id}/run`, opts);
-  assert.equal((await F.as.desk!.get('/api/clients')).length, before);
+  assert.equal((await F.as.desk!.get('/api/clients')).total, before);
   assert.deepEqual([dry.clients, dry.entities], [2, 3]);
   const real = await F.as.desk!.post(`/api/import/${up.id}/run`, { ...opts, dry_run: false });
   assert.deepEqual(real.rows.map((r: any) => [r.row, r.ok, r.note]), [
@@ -73,10 +73,10 @@ test('import reads a messy tracker: finds the header, merges GSTINs of one PAN, 
     [10, false, `PAN ${p1} is already on file as Sharma Traders. Add to that client instead. A proprietorship and its owner share one PAN and are one entity.`]]);
   assert.ok(real.sync.tasksOpened > 0);
   assert.equal((await F.as.desk!.call('POST', `/api/import/${up.id}/run`, { ...opts, dry_run: false })).status, 409);
-  const sharma = (await F.as.desk!.get('/api/clients?q=Sharma'))[0];
+  const sharma = (await F.as.desk!.get('/api/clients?q=Sharma')).rows[0];
   assert.equal(sharma.entities.length, 2);
   assert.equal(sharma.entities.find((x: any) => x.name === 'Sharma Traders').gstins, 2);
-  assert.ok((await F.as.manager2!.get('/api/clients')).some((g: any) => g.name === 'Mehta & Sons'));
+  assert.ok((await F.as.manager2!.get('/api/clients')).rows.some((g: any) => g.name === 'Mehta & Sons'));
 });
 
 test('import helpers', () => {

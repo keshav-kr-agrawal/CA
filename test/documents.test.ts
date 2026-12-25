@@ -178,12 +178,12 @@ test('documents are kept until the last clock runs out, then deleted by a logged
   const row = async () => (await owner.query('select retention_until, retention_basis, purged_at, storage_key from documents where id=$1', [r.document_id])).rows[0];
   assert.deepEqual([(await row()).retention_until, (await row()).retention_basis], ['2034-12-31', 'Income tax records']); // 8 years from period end beats GST's 72 months from 31 December 2027
   await assert.rejects(tx({ firmId: F.firmId, system: true }, (t) => t.q('update documents set purged_at=now() where id=$1', [r.document_id])), { code: 'CA409' });
-  await F.as.partner!.post(`/api/clients/${x.id}/exit`, { reason: 'Moved city' });
+  await F.as.principal!.post(`/api/clients/${x.id}/exit`, { reason: 'Moved city' });
   assert.equal(await purgeExpired(F.firmId), 0);
   process.env.APP_TODAY = '2035-01-01';
-  await F.as.partner!.post(`/api/clients/${x.id}/hold`, { reason: 'Dispute' });
+  await F.as.principal!.post(`/api/clients/${x.id}/hold`, { reason: 'Dispute' });
   assert.equal(await purgeExpired(F.firmId), 0); // a legal hold stops it
-  await F.as.partner!.post(`/api/clients/${x.id}/hold`, { reason: null });
+  await F.as.principal!.post(`/api/clients/${x.id}/hold`, { reason: null });
   assert.equal(await purgeExpired(F.firmId), 1);
   process.env.APP_TODAY = TODAY;
   assert.ok((await row()).purged_at);

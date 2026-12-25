@@ -93,6 +93,8 @@ export async function syncObligations(
     const newObligations: Record<string, unknown>[] = [];
     const newTasks: Record<string, unknown>[] = [];
     const newItems: Record<string, unknown>[] = [];
+    const moves: Record<string, unknown>[] = [];
+    const changes: Record<string, unknown>[] = [];
     const result: SyncResult = { created: 0, tasksOpened: 0, held: 0, moved: 0, cancelled: 0 };
 
     const openTask = (e: Entity, d: Due, obligationId: string) => {
@@ -153,14 +155,12 @@ export async function syncObligations(
         }
         const done = o.status === 'filed' || o.status === 'verified';
         if (!done && (o.statutory_due !== d.statutory_due || o.internal_due !== d.internal_due || o.rule_id !== d.rule.id)) {
-          await t.q('update obligations set rule_id=$2, rule_code=$3, name=$4, base_due=$5, statutory_due=$6, internal_due=$7 where id=$1',
-            [o.id, d.rule.id, d.rule.code, d.rule.name, d.base_due, d.statutory_due, d.internal_due]);
-          if (o.task_id) await t.q('update tasks set title=$2, statutory_due=$3, due_on=$4 where id=$1', [o.task_id, d.rule.name, d.statutory_due, d.internal_due]);
+          moves.push({ id: o.id, task_id: o.task_id, rule_id: d.rule.id, rule_code: d.rule.code, name: d.rule.name, base_due: d.base_due, statutory_due: d.statutory_due, internal_due: d.internal_due });
           if (o.statutory_due !== d.statutory_due || o.internal_due !== d.internal_due) {
-            await t.insert('due_date_changes', {
-              client_group_id: e.client_group_id, obligation_id: o.id, old_statutory: o.statutory_due, new_statutory: d.statutory_due,
-              old_internal: o.internal_due, new_internal: d.internal_due, cause: opts.cause ?? 'rule', extension_id: opts.extensionId,
-              note: opts.note ?? 'Recalculated', changed_by: t.ctx.userId,
+            changes.push({
+              id: randomUUID(), client_group_id: e.client_group_id, obligation_id: o.id, old_statutory: o.statutory_due, new_statutory: d.statutory_due,
+              old_internal: o.internal_due, new_internal: d.internal_due, cause: opts.cause ?? 'rule', extension_id: opts.extensionId ?? null,
+              note: opts.note ?? 'Recalculated', changed_by: t.ctx.userId ?? null, changed_at: new Date(),
             });
             result.moved++;
           }
@@ -182,6 +182,13 @@ export async function syncObligations(
       }
     }
 
+    if (moves.length) {
+      const rows = JSON.stringify(moves);
+      const shape = 'x(id uuid, task_id uuid, rule_id uuid, rule_code text, name text, base_due date, statutory_due date, internal_due date)';
+      await t.q(`update obligations o set rule_id=x.rule_id, rule_code=x.rule_code, name=x.name, base_due=x.base_due, statutory_due=x.statutory_due, internal_due=x.internal_due from jsonb_to_recordset($1::jsonb) as ${shape} where o.id = x.id`, [rows]);
+      await t.q(`update tasks k set title=x.name, statutory_due=x.statutory_due, due_on=x.internal_due from jsonb_to_recordset($1::jsonb) as ${shape} where k.id = x.task_id`, [rows]);
+      await t.insertMany('due_date_changes', changes);
+    }
     await t.set('app.bulk', 'on');
     await t.insertMany('obligations', newObligations);
     await t.insertMany('tasks', newTasks);

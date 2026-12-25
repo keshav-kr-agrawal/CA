@@ -8,6 +8,9 @@ import { isPan, parseGstin, STATE_NAMES } from './identifiers.ts';
 
 export const FIELDS = ['group', 'name', 'type', 'pan', 'gstin', 'tan', 'cin', 'state', 'scheme', 'partner', 'manager', 'contact', 'phone', 'email'] as const;
 export type Field = (typeof FIELDS)[number];
+/** One file can hold a whole firm. Anything over SMALL rows is saved in the background, a batch of clients at a time. */
+export const MAX_ROWS = 200_000;
+export const SMALL = 1500;
 export type Mapping = Partial<Record<Field, number>>;
 
 /** Reads the first sheet of an .xlsx, or a .csv, into rows of trimmed strings. */
@@ -22,7 +25,7 @@ export async function readRows(bytes: Buffer, filename: string): Promise<string[
     }
   } else if (/\.csv$/i.test(filename)) rows = parseCsv(bytes.toString('utf8').replace(/^\ufeff/, ''));
   else return fail(415, 'Upload an .xlsx or .csv file');
-  if (rows.length > 5001) fail(422, 'Import up to 5,000 rows at a time');
+  if (rows.length > MAX_ROWS + 1) fail(422, `Import up to ${MAX_ROWS.toLocaleString('en-IN')} rows at a time`);
   return rows;
 }
 
@@ -91,17 +94,18 @@ export interface ImportOptions {
 }
 export interface ImportRow { row: number; name: string; ok: boolean; note: string }
 export interface ImportResult { clients: number; entities: number; rows: ImportRow[]; sync?: SyncResult }
+export const inOrder = (rows: ImportRow[]): ImportRow[] => rows.sort((a, b) => a.row - b.row);
 
-/** Imports what it can and says, row by row, what it could not and why. A bad row never stops the good ones. */
-export async function runImport(t: Tx, rows: string[][], o: ImportOptions, importId: string, by: { id: string; name: string }): Promise<ImportResult> {
+type Draft = { input: any; rows: number[]; notes: string[] };
+interface Group { name: string; first: string[]; entities: Map<string, Draft> }
+const cellOf = (o: ImportOptions) => (r: string[], f: Field) => (o.mapping[f] === undefined ? '' : (r[o.mapping[f]!] ?? ''));
+
+/** Reads every row without touching the database: which clients it describes, and which rows cannot be used and why. */
+export function draftImport(rows: string[][], o: ImportOptions): { groups: Group[]; report: ImportRow[] } {
   if (o.mapping.name === undefined) fail(422, 'Choose which column holds the client name');
-  const people = await t.q(`select id, lower(name) name, roles from users where status='active'`);
-  const person = (v: string, role: string, fallback: string) => people.find((p) => v && p.roles.includes(role) && (p.name === v.toLowerCase() || p.name.split(' ')[0] === v.toLowerCase()))?.id ?? fallback;
-  const at = (r: string[], f: Field) => (o.mapping[f] === undefined ? '' : (r[o.mapping[f]!] ?? ''));
-
+  const at = cellOf(o);
   // Rows for one legal person (same PAN, one row per GSTIN) become one entity; rows sharing a group name become one client.
-  type Draft = { input: any; rows: number[]; notes: string[] };
-  const groups = new Map<string, { name: string; first: string[]; entities: Map<string, Draft> }>();
+  const groups = new Map<string, Group>();
   const report: ImportRow[] = [];
   rows.slice(o.header + 1).forEach((r, i) => {
     const row = o.header + i + 2;
@@ -148,12 +152,20 @@ export async function runImport(t: Tx, rows: string[][], o: ImportOptions, impor
       services: ['itr', ...(gstins.length ? ['gst'] : []), ...(tanOk ? ['tds'] : []), ...(company || type === 'llp' ? ['roc'] : [])],
     } });
   });
+  return { groups: [...groups.values()], report };
+}
 
+/** Saves what it can and says, row by row, what it could not and why. A bad row never stops the good ones. */
+export async function saveImport(t: Tx, groups: Group[], o: ImportOptions, importId: string, by: { id: string; name: string }): Promise<ImportResult> {
+  const people = await t.q(`select id, lower(name) name, roles from users where status='active'`);
+  const person = (v: string, role: string, fallback: string) => people.find((p) => v && p.roles.includes(role) && (p.name === v.toLowerCase() || p.name.split(' ')[0] === v.toLowerCase()))?.id ?? fallback;
+  const at = cellOf(o);
+  const report: ImportRow[] = [];
   const today = await t.today();
   const created: string[] = [];
   let clients = 0;
   await t.asSystem(async () => {
-    for (const g of groups.values()) {
+    for (const g of groups) {
       const mine: ImportRow[] = [];
       await t.q('savepoint client');
       const groupId = await addGroup(t, { name: g.name.slice(0, 160), primary_partner_id: person(at(g.first, 'partner'), 'partner', o.partner_id), primary_manager_id: person(at(g.first, 'manager'), 'manager', o.manager_id), default_preparer_id: null, source: 'other', referred_by_group_id: null, referrer_name: null }, today, importId);
@@ -194,5 +206,5 @@ export async function runImport(t: Tx, rows: string[][], o: ImportOptions, impor
     }
   });
   const sync = created.length ? await syncObligations(t, { entityIds: created, cause: 'client', note: 'Imported' }) : undefined;
-  return { clients, entities: created.length, rows: report.sort((a, b) => a.row - b.row), sync };
+  return { clients, entities: created.length, rows: report, sync };
 }

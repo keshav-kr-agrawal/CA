@@ -45,18 +45,18 @@ test('a partner cannot see another partner\'s client until given access, and los
   const p2 = A.as.partner2!;
   const url = `/api/clients/${a.id}`;
   assert.equal((await p2.call('GET', url)).status, 404);
-  assert.equal((await p2.get('/api/clients')).length, 0);
+  assert.equal((await p2.get('/api/clients')).total, 0);
   assert.equal((await p2.get('/api/work?slice=all')).total, 0);
-  assert.equal((await p2.call('POST', `${url}/access`, { user_id: p2.id, mode: 'allow', reason: 'me' })).status, 404);
-  await A.as.partner!.post(`${url}/access`, { user_id: p2.id, mode: 'allow', reason: 'Covering leave' });
+  for (const who of [p2, A.as.partner!, A.as.manager!]) assert.equal((await who.call('POST', `${url}/access`, { user_id: p2.id, mode: 'allow', reason: 'me' })).status, 403); // not even the client's own CA
+  await A.as.principal!.post(`${url}/access`, { user_id: p2.id, mode: 'allow', reason: 'Covering leave' });
   assert.equal((await p2.call('GET', url)).status, 200);
-  await A.as.partner!.post(`${url}/access`, { user_id: p2.id, mode: 'none', reason: 'Back' });
+  await A.as.principal!.post(`${url}/access`, { user_id: p2.id, mode: 'none', reason: 'Back' });
   assert.equal((await p2.call('GET', url)).status, 404);
   await A.as.principal!.patch('/api/firm', { restrict_partners: false });
   assert.equal((await p2.call('GET', url)).status, 200);
-  await A.as.partner!.post(`${url}/access`, { user_id: p2.id, mode: 'deny', reason: 'Conflict of interest' });
+  await A.as.principal!.post(`${url}/access`, { user_id: p2.id, mode: 'deny', reason: 'Conflict of interest' });
   assert.equal((await p2.call('GET', url)).status, 404);
-  await A.as.partner!.post(`${url}/access`, { user_id: p2.id, mode: 'none', reason: 'Done' });
+  await A.as.principal!.post(`${url}/access`, { user_id: p2.id, mode: 'none', reason: 'Done' });
   await A.as.principal!.patch('/api/firm', { restrict_partners: true });
 });
 
@@ -97,7 +97,8 @@ test('managers see fees only if they are also given a role that does', async () 
 test('handing a client to another manager moves the open work and the access the same moment', async () => {
   const c = await newClient(A, { name: 'Handover' });
   assert.equal((await A.as.manager!.call('GET', `/api/clients/${c.id}`)).status, 200);
-  await A.as.partner!.patch(`/api/clients/${c.id}`, { primary_manager_id: A.ids.manager2 });
+  assert.equal((await A.as.partner!.call('PATCH', `/api/clients/${c.id}`, { primary_manager_id: A.ids.manager2 })).status, 403);
+  await A.as.principal!.patch(`/api/clients/${c.id}`, { primary_manager_id: A.ids.manager2 });
   assert.equal((await A.as.manager!.call('GET', `/api/clients/${c.id}`)).status, 404);
   assert.ok((await A.as.manager2!.get(`/api/work?group=${c.id}`)).rows.every((r: any) => r.reviewer_id === A.ids.manager2));
   const after = await A.as.partner!.get(`/api/clients/${c.id}`);

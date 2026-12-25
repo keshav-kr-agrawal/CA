@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { intakeDetails } from '../domain/clients.ts';
 import { found } from '../errors.ts';
-import { MONEY, OFFICE, route } from '../http.ts';
+import { route } from '../http.ts';
 import { rupees } from './billing.ts';
 
 /** Printable pages. Everything interpolated goes through the h`` tag, which escapes it. */
@@ -33,7 +33,7 @@ function page(reply: FastifyReply, title: string, firm: any, body: Html) {
 }
 
 export function printRoutes(app: FastifyInstance): void {
-  route(app, 'GET', '/print/invoice/:id', { roles: MONEY }, async ({ t, params, reply }) => {
+  route(app, 'GET', '/print/invoice/:id', { can: 'fees' }, async ({ t, params, reply }) => {
     const i = found(await t.one('select i.*, e.legal_name, e.address, e.pan from invoices i join entities e on e.id = i.entity_id where i.id=$1', [params.id]), 'Invoice not found');
     const firm = (await t.one('select * from firms'))!;
     const taxes = [['CGST 9%', i.cgst_paise], ['SGST 9%', i.sgst_paise], ['IGST 18%', i.igst_paise]].filter(([, v]) => v);
@@ -46,7 +46,7 @@ export function printRoutes(app: FastifyInstance): void {
       ${firm.settings.bank_details ? h`<h2>Payment</h2><p>${lines(firm.settings.bank_details)}</p>` : ''}<p class="note">Reverse charge: no. SAC 9982 covers legal and accounting services; use the 6-digit code if your turnover requires it.</p><div class="sig"><span></span><div>For ${firm.legal_name}</div></div>`);
   });
 
-  route(app, 'GET', '/print/proposal/:id', { roles: MONEY }, async ({ t, params, reply }) => {
+  route(app, 'GET', '/print/proposal/:id', { can: 'add_clients' }, async ({ t, params, reply }) => {
     const i = found(await t.one('select i.*, p.name partner from intakes i join users p on p.id = i.partner_id where i.id=$1', [params.id]), 'Enquiry not found');
     const d = intakeDetails.parse(i.details);
     const firm = (await t.one('select * from firms'))!;
@@ -57,7 +57,7 @@ export function printRoutes(app: FastifyInstance): void {
       ${d.documents_promised ? h`<h2>What we need from you to begin</h2><p>${lines(d.documents_promised)}</p>` : ''}<div class="sig"><span></span><div>${i.partner}<br>${firm.legal_name}</div></div>`);
   });
 
-  route(app, 'GET', '/print/letter/:id', { roles: OFFICE }, async ({ t, params, reply }) => {
+  route(app, 'GET', '/print/letter/:id', { office: true }, async ({ t, params, reply }) => {
     const l = found(await t.one('select l.*, g.name client, p.name partner, p.icai_membership_no mno from engagement_letters l join client_groups g on g.id = l.client_group_id join users p on p.id = g.primary_partner_id where l.id=$1', [params.id]), 'Letter not found');
     const firm = (await t.one('select * from firms'))!;
     const scope = await t.q(`select e.legal_name, array_agg(g.type order by g.type) services from engagements g join entities e on e.id = g.entity_id where g.letter_id=$1 and g.status='active' group by 1 order by 1`, [l.id]);

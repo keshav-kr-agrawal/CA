@@ -1,13 +1,29 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { tx, type Tx } from './db.ts';
-import { AppError } from './errors.ts';
+import { AppError, fail } from './errors.ts';
 
 export type Role = 'principal' | 'partner' | 'manager' | 'article' | 'admin';
+/** What an administrator can switch on or off for one person. Role defaults live in role_allows() in the database. */
+export const PERMISSIONS = {
+  see_all_clients: 'See every client in the firm',
+  add_clients: 'Add clients: enquiries, proposals and import',
+  edit_clients: 'Change client details, letters and portal authorisations',
+  share_clients: 'Decide who handles and who sees a client, close a client, or put it on legal hold',
+  assign_work: 'Create, assign and cancel work',
+  approve_work: 'Review, approve and reopen work',
+  message_clients: 'Write to clients and send upload links',
+  fees: 'See and record fees, invoices and receipts',
+  export: "Download everything held about a client",
+  due_dates: 'Change due dates and types of work for the whole firm',
+} as const;
+export type Perm = keyof typeof PERMISSIONS;
+export const PERMS = Object.keys(PERMISSIONS) as Perm[];
 export interface User {
   id: string;
   name: string;
   roles: Role[];
+  perms: Perm[];
 }
 export interface Session {
   id: string;
@@ -34,6 +50,10 @@ export interface Call<B, Q> {
 interface Options<B extends z.ZodType, Q extends z.ZodType> {
   /** Any one of these roles. Omit for any signed-in member of staff. Row-level security applies either way. */
   roles?: Role[];
+  /** The permission this needs. Administrators always have it. */
+  can?: Perm;
+  /** Anyone who runs work or clients, as opposed to only doing the tasks given to them. */
+  office?: boolean;
   body?: B;
   query?: Q;
   /**
@@ -49,10 +69,25 @@ export const text = (max = 500) => z.string().trim().min(1).max(max);
 /** Empty form fields arrive as ''. Treat them as absent. */
 export const blank = <T extends z.ZodType>(s: T) => z.preprocess((v) => (v === '' ? null : v), s.nullish().transform((v) => v ?? null));
 
-export const FIRM_VIEW: Role[] = ['principal', 'partner', 'manager'];
-export const OFFICE: Role[] = ['principal', 'partner', 'manager', 'admin'];
-export const MONEY: Role[] = ['principal', 'partner', 'admin'];
 export const has = (u: User, ...roles: Role[]): boolean => u.roles.some((r) => roles.includes(r));
+export const can = (u: User, p: Perm): boolean => u.perms.includes(p);
+export const office = (u: User): boolean => has(u, 'principal', 'partner', 'manager', 'admin') || can(u, 'assign_work') || can(u, 'see_all_clients');
+/**
+ * Row-level security already hides other people's clients. Naming the caller's clients as well lets Postgres go straight
+ * to their rows by index instead of testing every row in the firm. Never the only protection.
+ */
+export const onlyMine = (u: User, column: string): string => (can(u, 'see_all_clients') ? 'true' : `${column} = any(array(select app_visible_groups()))`);
+/** Every person named has to be an active member of this firm. */
+export async function activeStaff(t: Tx, ids: (string | null | undefined)[], need?: Perm): Promise<void> {
+  const want = [...new Set(ids.filter((x): x is string => !!x))];
+  if (!want.length) return;
+  const have = await t.q(`select id, name, $2::text is null or user_can(id, $2) ok from users where id = any($1) and status='active'`, [want, need ?? null]);
+  if (have.length !== want.length) throw new AppError(422, 'Choose an active member of staff');
+  const no = have.find((p) => !p.ok);
+  if (no) throw new AppError(422, `${no.name} does not have permission to review and approve work. An administrator can give it in Settings.`);
+}
+
+export const loadUser = (t: Tx, id: string) => t.one<User>(`select id, name, roles, array(select p from unnest($2::text[]) p where user_can(users.id, p)) perms from users where id=$1 and status='active'`, [id, PERMS]);
 
 export function route<B extends z.ZodType = z.ZodUndefined, Q extends z.ZodType = z.ZodUndefined>(
   app: FastifyInstance,
@@ -74,8 +109,10 @@ export function route<B extends z.ZodType = z.ZodUndefined, Q extends z.ZodType 
       if (body && (opts.partial ?? method === 'PATCH')) body = Object.fromEntries(Object.entries(body).filter(([k]) => k in (req.body as object)));
       const query = opts.query ? opts.query.parse(req.query ?? {}) : undefined;
       const result = await tx({ firmId: s.firm_id, userId: s.user_id, ip: req.ip, ua: req.headers['user-agent'] }, async (t) => {
-        const user = (await t.one<User>(`select id, name, roles from users where id=$1 and status='active'`, [s.user_id]))!;
+        const user = (await loadUser(t, s.user_id)) ?? fail(401, 'Sign in to continue');
         if (opts.roles && !has(user, ...opts.roles)) throw new AppError(403, 'Your role does not allow this');
+        if (opts.office && !office(user)) throw new AppError(403, 'Your role does not allow this');
+        if (opts.can && !can(user, opts.can)) throw new AppError(403, `An administrator has not given you permission to do this (${PERMISSIONS[opts.can].toLowerCase()})`);
         return handler({ t, user, body: body as z.output<B>, query: query as z.output<Q>, params: req.params as Record<string, string>, req, reply });
       });
       // A handler that streams a file or page returns a function, so nothing leaves before the transaction has committed.

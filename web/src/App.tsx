@@ -7,6 +7,8 @@ import { Morning } from './pages/Morning.tsx';
 import { MyWork } from './pages/MyWork.tsx';
 import { WorkList } from './pages/WorkList.tsx';
 import { TaskPage } from './pages/Task.tsx';
+import { StatusBoard } from './pages/Status.tsx';
+import { Jobs } from './pages/Jobs.tsx';
 import { Team } from './pages/Team.tsx';
 import { Clients } from './pages/Clients.tsx';
 import { ClientPage } from './pages/Client.tsx';
@@ -43,18 +45,20 @@ function Shell() {
       <nav className="nav" aria-label="Main">
         <strong>{firm.legal_name}</strong>
         {can.office ? <>
-          <div>{item('/', 'Morning')}{item('/work', 'Work')}{item('/review', 'Waiting for me', waiting)}{item('/mine', 'My tasks')}{item('/team', 'Team load')}</div>
-          <div>{item('/clients', 'Clients')}{item('/chase', 'Documents needed')}{item('/documents', 'Documents')}{can.money && item('/pipeline', 'Enquiries')}{can.money && item('/billing', 'Billing')}{item('/registers', 'DSC and UDIN')}</div>
-          <div>{can.lead && item('/due-dates', 'Due dates')}{item('/settings', can.principal ? 'Settings' : 'My account')}</div>
-        </> : <div>{item('/', 'My work')}{item('/clients', 'Clients')}{item('/documents', 'Documents')}{item('/settings', 'Account')}</div>}
+          <div>{item('/', 'Morning')}{item('/status', 'Status')}{item('/work', 'Work')}{item('/review', 'Waiting for me', waiting)}{item('/mine', 'My tasks')}{item('/team', 'Team load')}</div>
+          <div>{item('/clients', 'Clients')}{item('/chase', 'Documents needed')}{item('/documents', 'Documents')}{can.add && item('/pipeline', 'Enquiries')}{can.fees && item('/billing', 'Billing')}{item('/registers', 'DSC and UDIN')}</div>
+          <div>{item('/due-dates', 'Due dates')}{item('/settings', can.admin ? 'Settings' : 'My account')}</div>
+        </> : <div>{item('/', 'My work')}{can.approve && item('/review', 'Waiting for me', waiting)}{item('/clients', 'Clients')}{item('/documents', 'Documents')}{can.add && item('/pipeline', 'Enquiries')}{can.fees && item('/billing', 'Billing')}{item('/settings', 'Account')}</div>}
         <div className="foot"><button onClick={() => call('POST', '/api/logout', {}).finally(() => location.assign('/'))}>Sign out <span className="signout-name">{user.name.split(' ')[0]}</span></button></div>
       </nav>
+      <div><Jobs />
       <Switch>
         <Route path="/">{can.office ? <Morning /> : <MyWork />}</Route>
         <Route path="/mine"><MyWork /></Route>
         <Route path="/work"><WorkList /></Route>
         <Route path="/review"><WorkList waiting /></Route>
         <Route path="/t/:id">{(p) => <TaskPage id={p.id} key={p.id} />}</Route>
+        <Route path="/status"><StatusBoard /></Route>
         <Route path="/team"><Team /></Route>
         <Route path="/clients"><Clients /></Route>
         <Route path="/clients/:id">{(p) => <ClientPage id={p.id} key={p.id} />}</Route>
@@ -68,7 +72,7 @@ function Shell() {
         <Route path="/due-dates"><DueDates /></Route>
         <Route path="/settings"><Settings /></Route>
         <Route><Redirect to="/" /></Route>
-      </Switch>
+      </Switch></div>
     </div>
   );
 }

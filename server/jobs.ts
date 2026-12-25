@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { preAuth, tx } from './db.ts';
+import { preAuth, tx, type Tx } from './db.ts';
 import { sha256 } from './crypto.ts';
 import { extractText, readDocument, setRetention } from './domain/documents.ts';
 import { canEmail, chase, deliverEmail } from './domain/messages.ts';
-import { syncObligations } from './engine/sync.ts';
+import { dailyCalendar, runBulk } from './bulk.ts';
 import * as storage from './storage.ts';
 
 const sys = (firmId: string, actor: string) => ({ firmId, system: true, actor });
@@ -73,12 +73,22 @@ export async function indexDocuments(firmId: string): Promise<number> {
 
 /** Requests run inside a transaction, so give it a moment to commit before looking for work. */
 export const kickOutbox = (firmId: string): void => void setTimeout(() => once(`outbox:${firmId}`, () => sendOutbox(firmId)), 300).unref();
+/** The same for long work, which carries on a batch at a time. */
+export const kickBulk = (firmId: string): void => void setTimeout(() => once(`bulk:${firmId}`, () => runBulk(firmId, () => stopping)), 300).unref();
 export const kickTextExtraction = (firmId: string): void => void setTimeout(() => once(`text:${firmId}`, () => indexDocuments(firmId)), 300).unref();
 
 /** Deletes documents of clients who have left once every retention clock has run out. The database refuses anything earlier. */
 export async function purgeExpired(firmId: string): Promise<number> {
+  for (let after = '00000000-0000-0000-0000-000000000000'; ; ) {
+    const ids: string[] = await tx(sys(firmId, 'retention'), async (t) => {
+      const batch = (await t.q('select id from documents where purged_at is null and id > $1 order by id limit 2000', [after])).map((d) => d.id);
+      await setRetention(t, batch);
+      return batch;
+    });
+    if (ids.length < 2000) break;
+    after = ids.at(-1)!;
+  }
   const due = await tx(sys(firmId, 'retention'), async (t) => {
-    await setRetention(t, (await t.q('select d.id from documents d where purged_at is null')).map((d) => d.id));
     return t.q(`select d.id, d.storage_key, d.sha256, d.filename, d.client_group_id, d.retention_until from documents d join client_groups g on g.id = d.client_group_id
       where d.purged_at is null and g.status='exited' and g.legal_hold_reason is null and d.retention_until < app_today()`);
   });
@@ -95,25 +105,32 @@ export async function purgeExpired(firmId: string): Promise<number> {
 
 /** Reminders that follow the schedule the firm set. Off until the firm turns it on. */
 export async function scheduledChase(firmId: string): Promise<number> {
-  return tx(sys(firmId, 'scheduled reminder'), async (t) => {
+  const due = await tx(sys(firmId, 'scheduled reminder'), async (t) => {
     const s = (await t.one('select settings from firms'))!.settings.chase ?? {};
-    if (!s.enabled) return 0;
+    if (!s.enabled) return [];
     const every = Number(s.every_days ?? 4);
     const max = Number(s.max_reminders ?? 5);
-    const due = await t.q(
+    return t.q(
       `select c.client_group_id id from checklist_items c join tasks k on k.id = c.task_id
         where c.required and c.state in ('asked','rejected') and k.status in ('not_started','in_progress','blocked')
           and (select count(*) from messages m where m.client_group_id = c.client_group_id and m.kind='chase' and m.status in ('sent','sent_by_hand') and m.created_at >= c.asked_at - interval '1 minute') < $2
           and not exists (select 1 from messages m where m.client_group_id = c.client_group_id and m.kind='chase' and m.status <> 'dismissed' and m.created_at > now() - make_interval(days => $1))
         group by c.client_group_id`, [every, max]);
-    return (await chase(t, due.map((d) => d.id))).filter((r) => r.result === 'queued').length;
   });
+  let sent = 0;
+  for (let i = 0; i < due.length && !stopping; i += 100)
+    sent += await tx(sys(firmId, 'scheduled reminder'), async (t) => (await chase(t, due.slice(i, i + 100).map((d) => d.id))).filter((r) => r.result === 'queued').length);
+  return sent;
 }
 
+/** Remembers the last full check of the audit log. */
+export const saveCheck = (t: Tx, r: any) => t.q('insert into audit_checks (firm_id, entries, head, broken_at) values ($1,$2,$3,$4) on conflict (firm_id) do update set entries=excluded.entries, head=excluded.head, broken_at=excluded.broken_at, checked_at=now()', [t.ctx.firmId, r.entries, r.head, r.broken_at]);
+
 const DAILY: [string, (firmId: string) => Promise<unknown>][] = [
-  ['calendar', (f) => tx(sys(f, 'daily calendar'), (t) => syncObligations(t))],
+  ['calendar', dailyCalendar],
   ['chase', scheduledChase],
   ['retention', purgeExpired],
+  ['audit', (f) => tx(sys(f, 'audit check'), async (t) => { const r = (await t.one('select * from audit_verify()'))!; await saveCheck(t, r); return r; })],
   ['expiry', (f) => tx(sys(f, 'expiry'), (t) => t.run(`update dsc_tokens set status='expired' where status='active' and expires_on < app_today()`))],
   ['stale-uploads', (f) => tx(sys(f, 'cleanup'), async (t) => {
     const old = await t.q(`delete from uploads where document_id is null and created_at < now() - interval '3 days' returning id`);
@@ -135,6 +152,7 @@ export async function tick(): Promise<void> {
           await tx(sys(firmId, 'scheduler'), (t) => t.q('update job_runs set finished_at=now(), result=$2 where job=$1 and day=app_today()', [name, JSON.stringify(result ?? null)]));
         });
     await tx(sys(firmId, 'outbox'), (t) => t.q(`update messages set status='failed', error='Interrupted while sending. It may have gone out; check before sending again.' where status='sending' and sent_at < now() - interval '10 minutes'`));
+    void once(`bulk:${firmId}`, () => runBulk(firmId, () => stopping));
     await once(`outbox:${firmId}`, () => sendOutbox(firmId));
     await once(`text:${firmId}`, () => indexDocuments(firmId));
   }

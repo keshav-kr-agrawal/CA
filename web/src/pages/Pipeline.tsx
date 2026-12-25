@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { send, useData } from '../api.ts';
 import { BASIS, day, plural, rs, SOURCE, words } from '../format.ts';
-import { ActionButton, Button, Dialog, Empty, Form, Input, Loading, Page, Person, Popup, Section, Select, Text, useMe } from '../ui.tsx';
+import { ActionButton, Button, ClientPick, Dialog, Empty, Form, Input, Loading, Page, Person, Popup, Section, Select, Text, useMe } from '../ui.tsx';
 import { blankEntity, ContactFields, contactFrom, EntityEditor, fromStored, toInput, type Draft } from './entity.tsx';
 
 const STAGE: Record<string, [string, string]> = { enquiry: ['Enquiry', ''], proposal_sent: ['Proposal sent', 'wait'], won: ['Client', 'done'], lost: ['Lost', 'risk'] };
@@ -35,7 +35,6 @@ export function Pipeline() {
 
 function IntakeForm({ i, close }: { i: any; close: () => void }) {
   const { firm, user, people } = useMe();
-  const clients = useData('/api/clients').data ?? [];
   const [entities, setEntities] = useState<Draft[]>(() => i.details?.entities?.map(fromStored) ?? [blankEntity(firm.state)]);
   const [source, setSource] = useState(i.source ?? 'referral');
   const c = i.details?.contacts?.[0];
@@ -46,8 +45,8 @@ function IntakeForm({ i, close }: { i: any; close: () => void }) {
       quoted_fee_paise: v.fee === null ? null : Math.round(v.fee * 100), fee_basis: v.fee_basis,
       details: { entities: entities.filter((e) => e.legal_name).map(toInput), contacts: v.c_name ? [contactFrom(v, 'c_')] : [], scope_note: v.scope_note, documents_promised: v.documents_promised },
     })}>
-      <div className="cols"><Input label="Client name" name="name" defaultValue={i.name} required hint="How the firm refers to them, such as Sharma family" /><Select label="How they came" value={source} onChange={(e) => setSource(e.target.value)} options={SOURCE} />{source !== 'digital' && source !== 'walk_in' && <><Select label="Referred by client" name="referred_by_group_id" defaultValue={i.referred_by_group_id ?? ''} empty="Not a client" options={clients.map((x: any) => [x.id, x.name])} /><Input label="Or someone else" name="referrer_name" defaultValue={i.referrer_name ?? ''} /></>}</div>
-      <div className="cols"><Person label="Partner" name="partner_id" roles={['partner']} defaultValue={i.partner_id ?? (me.roles.includes('partner') ? me.id : '')} required /><Person label="Manager" name="manager_id" roles={['manager', 'partner']} defaultValue={i.manager_id} empty="Decide later" /><Person label="Prepared by" name="preparer_id" defaultValue={i.preparer_id} empty="Same as manager" /></div>
+      <div className="cols"><Input label="Client name" name="name" defaultValue={i.name} required hint="How the firm refers to them, such as Sharma family" /><Select label="How they came" value={source} onChange={(e) => setSource(e.target.value)} options={SOURCE} />{source !== 'digital' && source !== 'walk_in' && <><ClientPick label="Referred by client" name="referred_by_group_id" value={i.referred_by_group_id ? { id: i.referred_by_group_id, name: i.referred_by ?? 'A client' } : null} hint="Leave empty if not a client" /><Input label="Or someone else" name="referrer_name" defaultValue={i.referrer_name ?? ''} /></>}</div>
+      <div className="cols"><Person label="CA in charge" name="partner_id" roles={['partner', 'principal']} defaultValue={i.partner_id ?? (me.roles.includes('partner') ? me.id : '')} required /><Person label="Manager" name="manager_id" roles={['manager', 'partner']} defaultValue={i.manager_id} empty="Decide later" /><Person label="Prepared by" name="preparer_id" defaultValue={i.preparer_id} empty="Same as manager" /></div>
       {entities.map((e, n) => <EntityEditor key={e.key} d={e} set={(d) => setEntities(entities.map((x, j) => (j === n ? d : x)))} remove={entities.length > 1 ? () => setEntities(entities.filter((_, j) => j !== n)) : undefined} />)}
       <p><Button onClick={() => setEntities([...entities, blankEntity(firm.state)])}>Add another entity</Button></p>
       <fieldset><legend>Main contact</legend><ContactFields p="c_" c={c && { ...c, consent: { email: c.consent_email, whatsapp: c.consent_whatsapp } }} required={false} /></fieldset>

@@ -7,7 +7,7 @@ import { preAuth, tx, type Tx } from '../db.ts';
 import { addDocument, cleanName, readDocument, setRetention, receiveItem } from '../domain/documents.ts';
 import { clientLink } from '../domain/links.ts';
 import { fail, found } from '../errors.ts';
-import { blank, FIRM_VIEW, limiter, OFFICE, route, text, uuid } from '../http.ts';
+import { blank, limiter, onlyMine, route, text, uuid } from '../http.ts';
 import * as storage from '../storage.ts';
 import { kickTextExtraction } from '../jobs.ts';
 
@@ -79,14 +79,13 @@ export function documentRoutes(app: FastifyInstance): void {
     return () => sendFile(reply, row.filename, row.mime, bytes, !!query.download);
   });
 
-  route(app, 'GET', '/api/documents', { query: z.object({ q: z.string().max(200).optional(), unfiled: z.enum(['1']).optional() }) }, ({ t, query }) => {
-    const like = query.q ? `%${query.q.trim().replace(/[%_\\]/g, '\\$&')}%` : null;
+  route(app, 'GET', '/api/documents', { query: z.object({ q: z.string().max(200).optional(), unfiled: z.enum(['1']).optional(), offset: z.coerce.number().int().min(0).default(0) }) }, ({ t, user, query }) => {
     return t.q(
       `select d.id, d.filename, d.mime, d.size, d.source, d.received_at, d.version, d.client_group_id, d.entity_id, d.task_id, d.text_status, d.purged_at, g.name group_name, e.legal_name entity_name, k.title task,
               case when $1::text is not null then ts_headline('simple', left(x.body, 200000), websearch_to_tsquery('simple', $1), 'StartSel=«,StopSel=»,MaxWords=18,MinWords=8') end as excerpt
          from documents d join client_groups g on g.id = d.client_group_id left join entities e on e.id = d.entity_id left join tasks k on k.id = d.task_id left join document_text x on x.document_id = d.id
-        where ($1::text is null or d.filename ilike $2 or x.tsv @@ websearch_to_tsquery('simple', $1)) and (not $3 or (d.task_id is null and d.source in ('email','share','whatsapp','client_link')))
-        order by d.received_at desc limit 200`, [query.q?.trim() || null, like, !!query.unfiled]);
+        where ($1::text is null or d.id in (select app_document_search($1))) and ${onlyMine(user, 'd.client_group_id')} and (not $2 or (d.task_id is null and d.source in ('email','share','whatsapp','client_link')))
+        order by d.received_at desc limit 100 offset $3`, [query.q?.trim() || null, !!query.unfiled, query.offset]);
   });
   // File something that arrived by email or was shared from a phone against the work it belongs to.
   route(app, 'POST', '/api/documents/:id/file-to', { body: z.object({ task_id: uuid, item_id: blank(uuid) }) }, async ({ t, params, body }) => {
@@ -103,8 +102,8 @@ export function documentRoutes(app: FastifyInstance): void {
   });
 
   // ---- links for the client: one per client, listing everything outstanding
-  route(app, 'POST', '/api/clients/:id/link', { roles: OFFICE }, async ({ t, params, user }) => ({ url: await clientLink(t, params.id!, user.id) }));
-  route(app, 'POST', '/api/clients/:id/link/revoke', { roles: FIRM_VIEW }, async ({ t, params }) => {
+  route(app, 'POST', '/api/clients/:id/link', { can: 'message_clients' }, async ({ t, params, user }) => ({ url: await clientLink(t, params.id!, user.id) }));
+  route(app, 'POST', '/api/clients/:id/link/revoke', { can: 'message_clients' }, async ({ t, params }) => {
     await t.q('update upload_links set revoked_at=now() where client_group_id=$1 and revoked_at is null', [params.id]);
   });
 

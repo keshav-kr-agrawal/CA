@@ -2,16 +2,48 @@ import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { addDocument, readDocument } from '../domain/documents.ts';
-import { FIELDS, guess, readRows, runImport } from '../domain/import.ts';
+import { draftImport, FIELDS, guess, inOrder, readRows, saveImport, SMALL, type ImportOptions } from '../domain/import.ts';
+import { startJob, STEPS } from '../bulk.ts';
+import type { Tx } from '../db.ts';
 import { STATE_NAMES } from '../domain/identifiers.ts';
 import { fail, found } from '../errors.ts';
-import { dayString, MONEY, route, text, uuid } from '../http.ts';
+import { activeStaff, dayString, route, text, uuid } from '../http.ts';
+
+type Drafts = ReturnType<typeof draftImport>;
+const rowsIn = (groups: Drafts['groups']) => groups.reduce((n, g) => n + [...g.entities.values()].reduce((m, e) => m + e.rows.length, 0), 0);
+async function drafts(t: Tx, imp: { document_id: string; filename: string }, o: ImportOptions): Promise<Drafts> {
+  const { bytes } = await readDocument(t, imp.document_id);
+  return draftImport(await readRows(bytes, imp.filename), o);
+}
+
+/** The file being imported in the background, kept between batches so it is read once. */
+let reading: { job: string; drafts: Drafts } | undefined;
+const BATCH = 100;
+const KEEP = 2000;
+STEPS.import = async (t, job) => {
+  const { import_id, options } = job.params;
+  if (reading?.job !== job.id) reading = { job: job.id, drafts: await drafts(t, found(await t.one('select document_id, filename from imports where id=$1', [import_id])), options) };
+  const { groups, report } = reading.drafts;
+  const from = Number(job.cursor ?? 0);
+  const by = found(await t.one('select id, name from users where id=$1', [job.created_by]));
+  const r = await saveImport(t, groups.slice(from, from + BATCH), options, import_id, by);
+  const was = job.cursor === null ? { clients: 0, entities: 0, left_out: report.length, rows: report.slice(0, KEEP) } : job.result;
+  const bad = r.rows.filter((x) => !x.ok);
+  const result = { clients: was.clients + r.clients, entities: was.entities + r.entities, left_out: was.left_out + bad.length, rows: [...was.rows, ...bad].slice(0, KEEP) };
+  const done = Math.min(BATCH, groups.length - from);
+  const finished = from + BATCH >= groups.length;
+  if (finished) {
+    reading = undefined;
+    await t.update('imports', import_id, { result: result as any });
+  }
+  return { cursor: String(from + done), done, result, finished };
+};
 
 export function importRoutes(app: FastifyInstance): void {
-  app.addContentTypeParser('application/x-tracker', { parseAs: 'buffer', bodyLimit: 15 * 1024 * 1024 }, (_r, b, done) => done(null, b));
+  app.addContentTypeParser('application/x-tracker', { parseAs: 'buffer', bodyLimit: 40 * 1024 * 1024 }, (_r, b, done) => done(null, b));
 
   // Step 1: keep the original, show what was understood.
-  route(app, 'POST', '/api/import', { roles: MONEY, query: z.object({ filename: text(200) }) }, async ({ t, query, req, user }) => {
+  route(app, 'POST', '/api/import', { can: 'add_clients', query: z.object({ filename: text(200) }) }, async ({ t, query, req, user }) => {
     if (!Buffer.isBuffer(req.body)) fail(415, 'Upload an .xlsx or .csv file');
     const bytes = req.body as Buffer;
     const rows = await readRows(bytes, query.filename);
@@ -25,7 +57,7 @@ export function importRoutes(app: FastifyInstance): void {
 
   // Step 2: dry_run goes through exactly the same code and then undoes it, so the preview is the truth.
   route(app, 'POST', '/api/import/:id/run', {
-    roles: MONEY,
+    can: 'add_clients',
     body: z.object({
       dry_run: z.boolean(), header: z.number().int().min(0).max(50), mapping: z.partialRecord(z.enum(FIELDS), z.number().int().min(0).max(500)), partner_id: uuid, manager_id: uuid,
       state: z.enum(STATE_NAMES as [string, ...string[]]), track_from: dayString, letters_on_record: z.boolean(), authorisations_on_record: z.boolean(),
@@ -33,15 +65,25 @@ export function importRoutes(app: FastifyInstance): void {
   }, async ({ t, params, body, user }) => {
     const imp = found(await t.one('select * from imports where id=$1 for update', [params.id]), 'Import not found');
     if (imp.result) fail(409, 'This file has already been imported');
-    const { bytes } = await readDocument(t, imp.document_id);
-    const rows = await readRows(bytes, imp.filename);
+    await activeStaff(t, [body.partner_id, body.manager_id]);
+    const { groups, report } = await drafts(t, imp, body);
+    const large = rowsIn(groups) > SMALL;
+    if (large && !body.dry_run) {
+      await t.update('imports', imp.id, { mapping: body.mapping, result: { background: true } as any });
+      await t.event('import', 'imports', imp.id, null, { clients: groups.length, letters_on_record: body.letters_on_record, authorisations_on_record: body.authorisations_on_record });
+      const { dry_run: _d, ...options } = body;
+      return startJob(t, 'import', `Importing ${groups.length.toLocaleString('en-IN')} clients from ${imp.filename}`, { import_id: imp.id, options }, groups.length);
+    }
+    // A large file is read in full, and the first clients in it are saved and undone, to show what will happen.
+    const trial = large ? groups.slice(0, 200) : groups;
     await t.q('savepoint before_import');
-    const result = await runImport(t, rows, body, imp.id, user);
+    const result = await saveImport(t, trial, body, imp.id, user);
+    result.rows = inOrder([...report, ...result.rows]);
     if (body.dry_run) await t.q('rollback to savepoint before_import');
     else {
       await t.update('imports', imp.id, { mapping: body.mapping, result: result as any });
       await t.event('import', 'imports', imp.id, null, { clients: result.clients, entities: result.entities, letters_on_record: body.letters_on_record, authorisations_on_record: body.authorisations_on_record });
     }
-    return result;
+    return large ? { ...result, large: { clients: groups.length, entities: groups.reduce((n, g) => n + g.entities.size, 0), tried: trial.length } } : result;
   });
 }

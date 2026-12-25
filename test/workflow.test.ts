@@ -141,15 +141,15 @@ test('an extension moves a whole set of dates in one action, keeps the history, 
   const c = await newClient(F, { name: 'Extended' });
   const before = find(c.work, 'GSTR-3B', '2026-12');
   assert.equal(before.statutory_due, '2027-01-20');
-  assert.equal((await F.as.manager!.call('POST', '/api/extensions', { rule_codes: ['GSTR3B_M'], period_key: '2026-12', new_due_date: '2027-01-27', reason: 'x', notification_ref: 'y' })).status, 403);
-  const x = await F.as.partner!.post('/api/extensions', { rule_codes: ['GSTR3B_M'], period_key: '2026-12', new_due_date: '2027-01-27', reason: 'Portal outage', notification_ref: 'Notification 1/2027' });
+  assert.equal((await F.as.partner!.call('POST', '/api/extensions', { rule_codes: ['GSTR3B_M'], period_key: '2026-12', new_due_date: '2027-01-27', reason: 'x', notification_ref: 'y' })).status, 403);
+  const x = await F.as.principal!.post('/api/extensions', { rule_codes: ['GSTR3B_M'], period_key: '2026-12', new_due_date: '2027-01-27', reason: 'Portal outage', notification_ref: 'Notification 1/2027' });
   assert.ok(x.moved > 1);
   let d = await F.as.partner!.get(`/api/tasks/${before.task_id}`);
   assert.deepEqual([d.item.statutory_due, d.item.due_on, d.item.extended], ['2027-01-27', '2027-01-23', true]);
   assert.match(d.dates[0].note, /Notification 1\/2027/);
   const later = await newClient(F, { name: 'After the extension' });
   assert.equal(find(later.work, 'GSTR-3B', '2026-12').statutory_due, '2027-01-27');
-  await F.as.partner!.post(`/api/extensions/${x.id}/revoke`, { reason: 'Entered for the wrong month' });
+  await F.as.principal!.post(`/api/extensions/${x.id}/revoke`, { reason: 'Entered for the wrong month' });
   d = await F.as.partner!.get(`/api/tasks/${before.task_id}`);
   assert.equal(d.item.statutory_due, '2027-01-20');
   assert.deepEqual(d.dates.map((h: any) => h.cause), ['extension_revoked', 'extension']);
@@ -173,18 +173,18 @@ test('changing the facts changes the calendar, without touching work already sta
 });
 
 test('running the calendar again changes nothing', async () => {
-  const r = await Promise.all([1, 2, 3].map(() => F.as.partner!.post('/api/calendar/sync')));
-  for (const x of r) assert.deepEqual([x.created, x.moved, x.cancelled, x.tasksOpened], [0, 0, 0, 0]);
+  const r = await Promise.all([1, 2, 3].map(() => F.as.principal!.post('/api/calendar/sync')));
+  for (const { sync: x } of r) assert.deepEqual([x.created, x.moved, x.cancelled, x.tasksOpened], [0, 0, 0, 0]);
 });
 
 test('a firm edits a rule as a new version with its source; nothing is overwritten', async () => {
   const { rules } = await F.as.principal!.get('/api/rules');
   const r = rules.find((x: any) => x.code === 'GSTR1_M');
   assert.equal(r.confirmed_at, null);
-  await F.as.partner!.post('/api/rules/GSTR1_M/confirm');
+  await F.as.principal!.post('/api/rules/GSTR1_M/confirm');
   const out = await F.as.principal!.post('/api/rules/GSTR1_M/versions', { definition: { ...r.definition, due: { months: 1, day: 13 } }, effective_from: '2027-01-01', source_note: 'Notification 9/2027' });
   assert.ok(out.sync);
-  const w = (await F.as.principal!.get('/api/work?type=GSTR-1&limit=1000')).rows;
+  const w = (await F.as.principal!.get('/api/work?type=GSTR-1&limit=500')).rows;
   assert.ok(w.filter((x: any) => x.period_key === '2026-12').every((x: any) => x.statutory_due === '2027-01-11'));
   const jan = w.filter((x: any) => x.period_key === '2027-01');
   assert.ok(jan.length && jan.every((x: any) => x.statutory_due === '2027-02-13'));

@@ -3,12 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { json, type Tx } from '../db.ts';
 import { fail, found } from '../errors.ts';
-import { INVOICE_BALANCES } from '../domain/tiles.ts';
+import { INVOICE_BALANCES, UNPAID } from '../domain/tiles.ts';
 import { fill, queue, recipient, template } from '../domain/messages.ts';
 import { kickOutbox } from '../jobs.ts';
 import { fyLabel, fyStart } from '../engine/dates.ts';
 import { STATE_NAMES } from '../domain/identifiers.ts';
-import { blank, dayString, MONEY, route, text, uuid } from '../http.ts';
+import { blank, dayString, route, text, uuid } from '../http.ts';
 
 export const rupees = (paise: number): string => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(paise / 100);
 const GST_RATE = 18;
@@ -30,21 +30,22 @@ const csvCell = (v: unknown): string => {
 export const csv = (rows: unknown[][]): string => `\ufeff${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}\r\n`;
 
 export function billingRoutes(app: FastifyInstance): void {
-  route(app, 'GET', '/api/invoices', { roles: MONEY, query: z.object({ over: z.coerce.number().int().min(0).optional(), status: z.enum(['draft', 'sent', 'cancelled', 'unpaid']).optional() }) }, async ({ t, query }) => {
+  route(app, 'GET', '/api/invoices', { can: 'fees', query: z.object({ over: z.coerce.number().int().min(0).optional(), status: z.enum(['draft', 'sent', 'cancelled', 'unpaid']).optional(), offset: z.coerce.number().int().min(0).default(0) }) }, async ({ t, query }) => {
     const rows = await t.q(`select * from (${INVOICE_BALANCES}) b where ($1::int is null or (status='sent' and balance_paise > 0 and days_over > $1))
-        and ($2::text is null or ($2='unpaid' and status='sent' and balance_paise > 0) or status=$2) order by issued_on desc, number desc nulls first limit 500`, [query.over ?? null, query.status ?? null]);
-    const ageing = await t.q(`select client_group_id, group_name, sum(balance_paise)::bigint total,
+        and ($2::text is null or ($2='unpaid' and status='sent' and balance_paise > 0) or status=$2) order by issued_on desc, number desc nulls first, id limit 100 offset $3`, [query.over ?? null, query.status ?? null, query.offset]);
+    const ageing = await t.q(`select b.client_group_id, g.name group_name, sum(balance_paise)::bigint total,
           sum(balance_paise) filter (where days_over = 0)::bigint current, sum(balance_paise) filter (where days_over between 1 and 30)::bigint d30,
           sum(balance_paise) filter (where days_over between 31 and 60)::bigint d60, sum(balance_paise) filter (where days_over between 61 and 90)::bigint d90, sum(balance_paise) filter (where days_over > 90)::bigint older
-        from (${INVOICE_BALANCES}) b where status='sent' and balance_paise > 0 group by 1,2 order by total desc`);
-    return { rows, ageing };
+        from (${UNPAID}) b join client_groups g on g.id = b.client_group_id where ($1::int is null or days_over > $1) group by 1,2 order by total desc, 2 limit 200`, [query.over ?? null]);
+    const totals = await t.one(`select coalesce(sum(balance_paise),0)::bigint unpaid, count(distinct client_group_id)::int clients from (${UNPAID}) b where ($1::int is null or days_over > $1)`, [query.over ?? null]);
+    return { rows, ageing, totals };
   });
 
   const invoiceInput = z.object({
     entity_id: uuid, issued_on: dayString, due_on: dayString, place_of_supply: z.enum(STATE_NAMES as [string, ...string[]]).optional(),
     lines: z.array(z.object({ description: text(300), amount_paise: z.number().int().min(1).max(1e12) })).min(1).max(50),
   });
-  route(app, 'POST', '/api/invoices', { roles: MONEY, body: invoiceInput }, async ({ t, body, user }) => {
+  route(app, 'POST', '/api/invoices', { can: 'fees', body: invoiceInput }, async ({ t, body, user }) => {
     if (body.due_on < body.issued_on) fail(422, 'The due date is before the invoice date');
     const e = found(await t.one(`select e.*, (select identifier from registrations r where r.entity_id = e.id and r.type='GSTIN' and r.cancelled_on is null order by (r.state = e.state) desc limit 1) gstin from entities e where id=$1`, [body.entity_id]), 'Client entity not found');
     const f = (await t.one('select state, gstin from firms'))!;
@@ -57,7 +58,7 @@ export function billingRoutes(app: FastifyInstance): void {
     return { id };
   });
   // The number is taken only when the invoice is issued, so the series has no gaps.
-  route(app, 'POST', '/api/invoices/:id/issue', { roles: MONEY }, async ({ t, params }) => {
+  route(app, 'POST', '/api/invoices/:id/issue', { can: 'fees' }, async ({ t, params }) => {
     const i = found(await t.one('select * from invoices where id=$1 for update', [params.id]), 'Invoice not found');
     if (i.status !== 'draft') fail(409, 'This invoice has already been issued');
     const n = (await t.one('insert into invoice_counters (firm_id, fy, last) values ($1,$2,1) on conflict (firm_id, fy) do update set last = invoice_counters.last + 1 returning last', [t.ctx.firmId, i.fy]))!.last;
@@ -65,14 +66,14 @@ export function billingRoutes(app: FastifyInstance): void {
     await t.update('invoices', i.id, { status: 'sent', number });
     return { number };
   });
-  route(app, 'POST', '/api/invoices/:id/cancel', { roles: MONEY, body: z.object({ reason: text(300) }) }, async ({ t, params, body }) => {
+  route(app, 'POST', '/api/invoices/:id/cancel', { can: 'fees', body: z.object({ reason: text(300) }) }, async ({ t, params, body }) => {
     const i = found(await t.one('select * from invoices where id=$1 for update', [params.id]), 'Invoice not found');
     if (await t.one('select 1 from receipts where invoice_id=$1', [i.id])) fail(409, 'Money has been received against this invoice');
     // A cancelled draft never had a number; an issued one keeps its number so the series stays complete.
     await t.update('invoices', i.id, { status: 'cancelled', cancelled_reason: body.reason, number: i.number ?? `DRAFT-${i.id.slice(0, 8)}` });
   });
   route(app, 'POST', '/api/invoices/:id/receipts', {
-    roles: MONEY, body: z.object({ received_on: dayString, amount_paise: z.number().int().min(0), tds_paise: z.number().int().min(0).default(0), mode: z.enum(['Bank transfer', 'UPI', 'Cheque', 'Cash', 'TDS only']), reference: blank(text(100)) }),
+    can: 'fees', body: z.object({ received_on: dayString, amount_paise: z.number().int().min(0), tds_paise: z.number().int().min(0).default(0), mode: z.enum(['Bank transfer', 'UPI', 'Cheque', 'Cash', 'TDS only']), reference: blank(text(100)) }),
   }, async ({ t, params, body, user }) => {
     await t.one('select 1 from invoices where id=$1 for update', [params.id]);
     const i = found(await t.one(`select * from (${INVOICE_BALANCES}) b where id=$1`, [params.id]), 'Invoice not found');
@@ -80,7 +81,7 @@ export function billingRoutes(app: FastifyInstance): void {
     if (body.amount_paise + body.tds_paise > i.balance_paise) fail(422, `Only Rs ${rupees(i.balance_paise)} is outstanding on this invoice`);
     await t.insert('receipts', { id: randomUUID(), client_group_id: i.client_group_id, invoice_id: i.id, ...body, recorded_by: user.id });
   });
-  route(app, 'POST', '/api/invoices/:id/remind', { roles: MONEY }, async ({ t, params, user }) => {
+  route(app, 'POST', '/api/invoices/:id/remind', { can: 'fees' }, async ({ t, params, user }) => {
     const i = found(await t.one(`select * from (${INVOICE_BALANCES}) b where id=$1`, [params.id]), 'Invoice not found');
     if (i.status !== 'sent' || i.balance_paise <= 0) fail(409, 'Nothing is outstanding on this invoice');
     const r = (await recipient(t, i.client_group_id, 'payments')) ?? fail(409, 'No contact at this client has agreed to be written to');
@@ -91,9 +92,9 @@ export function billingRoutes(app: FastifyInstance): void {
   });
 
   // Work done against fees earned: which clients to reprice.
-  route(app, 'GET', '/api/wip', { roles: MONEY }, ({ t }) => wip(t));
+  route(app, 'GET', '/api/wip', { can: 'fees' }, ({ t }) => wip(t));
 
-  route(app, 'GET', '/api/export/invoices.csv', { roles: MONEY, query: z.object({ from: dayString, to: dayString }) }, async ({ t, query, reply }) => {
+  route(app, 'GET', '/api/export/invoices.csv', { can: 'fees', query: z.object({ from: dayString, to: dayString }) }, async ({ t, query, reply }) => {
     const rows = await t.q(`select * from (${INVOICE_BALANCES}) b where status='sent' and issued_on between $1 and $2 order by number`, [query.from, query.to]);
     const p = (n: number) => (n / 100).toFixed(2);
     await t.event('export', 'invoices', null, null, query);
@@ -119,5 +120,5 @@ function wip(t: Tx) {
      select g.id, g.name, coalesce(w.logged,0) logged_minutes, coalesce(w.assumed,0) assumed_minutes, coalesce(w.value_paise,0) value_paise, coalesce(w.finished,0) finished, coalesce(w.adhoc,0) adhoc,
             f.quoted_paise, coalesce(b.billed_paise,0) billed_paise, coalesce(w.value_paise,0) - coalesce(b.billed_paise,0) unbilled_paise
        from client_groups g left join work w on w.client_group_id = g.id left join fees f on f.client_group_id = g.id left join billed b on b.client_group_id = g.id
-      where g.status <> 'exited' and (w.client_group_id is not null or f.client_group_id is not null or b.client_group_id is not null) order by unbilled_paise desc limit 1000`);
+      where g.status <> 'exited' and (w.client_group_id is not null or f.client_group_id is not null or b.client_group_id is not null) order by unbilled_paise desc limit 200`);
 }

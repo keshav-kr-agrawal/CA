@@ -132,7 +132,7 @@ async function advance(w: any, to: 'some' | 'docs' | 'review' | 'returned' | 'ap
   const ack = { ARN: `AA27${String(10000000000 + n)}`, CPIN: String(27120000000000 + n), CHALLAN: `0510308/${plus(-3)}/${10000 + n}`, TOKEN: String(100000000000000 + n), SRN: `AB${1000000 + n}`, ITR_ACK: String(200000000000000 + n) }[d.template.ack_type as string] ?? `REF-${n}`;
   if (d.item.status === 'approved') await doer.post(`${url}/file`, n % 7 === 0 ? { filed_on: plus(-2), staff_note: 'Client filed it from their own login' } : { filed_on: plus(-2), ack_value: ack });
 }
-const all: any[] = (await as.meera!.get('/api/work?slice=all&limit=1000')).rows.filter((w: any) => w.task_id);
+const all: any[] = (await as.meera!.get('/api/work?slice=all&limit=500')).rows.filter((w: any) => w.task_id);
 const periodOver = (w: any) => !w.period_key || (!/-[QH]\d$/.test(w.period_key) && (Number(w.period_key.slice(5)) > 12 || w.period_key < today.slice(0, 7)));
 const signless = (w: any) => !w.requires_udin && !w.signer_id;
 const past = all.filter((w) => w.statutory_due < today && signless(w)).sort((a, b) => a.id.localeCompare(b.id));

@@ -3,20 +3,20 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { fail, found } from '../errors.ts';
 import { ruleDefinition } from '../engine/rules.ts';
-import { syncObligations } from '../engine/sync.ts';
+import { syncFirm } from '../bulk.ts';
 import { STATE_NAMES } from '../domain/identifiers.ts';
 import { ENTITY_TYPES } from '../domain/clients.ts';
-import { dayString, FIRM_VIEW, route, text } from '../http.ts';
+import { dayString, route, text } from '../http.ts';
 
 const LATEST = '(select max(version) from due_rules x where x.code = r.code)';
 
 export function calendarRoutes(app: FastifyInstance): void {
-  route(app, 'GET', '/api/rules', { roles: FIRM_VIEW }, async ({ t }) => ({
+  route(app, 'GET', '/api/rules', { office: true }, async ({ t }) => ({
     rules: await t.q(`select r.*, u.name confirmed_by_name, r.version = ${LATEST} as latest,
-        (select count(*)::int from obligations o where o.rule_code = r.code and o.status not in ('filed','verified','cancelled')) open_obligations
-      from due_rules r left join users u on u.id = r.confirmed_by order by r.service, r.name, r.version desc`),
+        coalesce(o.n, 0) open_obligations
+      from due_rules r left join (select rule_code, count(*)::int n from work where is_open and obligation_id is not null group by 1) o on o.rule_code = r.code left join users u on u.id = r.confirmed_by order by r.service, r.name, r.version desc`),
     extensions: await t.q(`select x.*, u.name created_by_name, v.name revoked_by_name,
-        (select count(distinct obligation_id)::int from due_date_changes c where c.extension_id = x.id and c.cause = 'extension') moved
+        (select count(*)::int from due_date_changes c where c.extension_id = x.id and c.cause = 'extension') moved
       from extensions x join users u on u.id = x.created_by left join users v on v.id = x.revoked_by order by x.created_at desc limit 200`),
     holidays: await t.q('select day, name from holidays order by day'),
   }));
@@ -32,15 +32,15 @@ export function calendarRoutes(app: FastifyInstance): void {
       id: randomUUID(), code: r.code, version: r.version + 1, name: body.name ?? r.name, obligation_type: r.obligation_type, service: r.service, portal: r.portal,
       definition: body.definition, effective_from: body.effective_from, source_note: body.source_note, active: body.active, created_by: user.id, confirmed_by: user.id, confirmed_at: new Date(),
     });
-    return { sync: await syncObligations(t, { cause: 'rule', note: `${r.name}: version ${r.version + 1}. ${body.source_note}` }) };
+    return syncFirm(t, { cause: 'rule', note: `${r.name}: version ${r.version + 1}. ${body.source_note}` }, `Applying the new rule for ${r.name}`);
   });
-  route(app, 'POST', '/api/rules/:code/confirm', { roles: ['principal', 'partner'] }, async ({ t, params, user }) => {
+  route(app, 'POST', '/api/rules/:code/confirm', { can: 'due_dates' }, async ({ t, params, user }) => {
     if (!(await t.run(`update due_rules r set confirmed_by=$2, confirmed_at=now() where code=$1 and version = ${LATEST} and confirmed_at is null`, [params.code, user.id]))) fail(409, 'This rule is already confirmed');
   });
 
   // A notification moves a whole set of dates in one action and leaves the reason behind.
   route(app, 'POST', '/api/extensions', {
-    roles: ['principal', 'partner'],
+    can: 'due_dates',
     body: z.object({
       rule_codes: z.array(text(40)).min(1), period_key: z.string().regex(/^\d{4}-\d{2}(-(Q[1-4]|H[12]))?$/, 'A period looks like 2026-11, 2026-27 or 2026-27-Q3'), new_due_date: dayString,
       states: z.array(z.enum(STATE_NAMES as [string, ...string[]])).nullish(), entity_types: z.array(z.enum(ENTITY_TYPES)).nullish(),
@@ -51,28 +51,27 @@ export function calendarRoutes(app: FastifyInstance): void {
     if (known.length !== new Set(body.rule_codes).size) fail(422, 'One of these rules does not exist');
     const id = randomUUID();
     await t.insert('extensions', { id, ...body, states: body.states?.length ? body.states : null, entity_types: body.entity_types?.length ? body.entity_types : null, created_by: user.id });
-    const sync = await syncObligations(t, { cause: 'extension', extensionId: id, note: `${body.reason} (${body.notification_ref})` });
-    return { id, moved: sync.moved };
+    return { id, ...(await syncFirm(t, { cause: 'extension', extensionId: id, note: `${body.reason} (${body.notification_ref})` }, `Moving dates: ${body.notification_ref}`)) };
   });
-  route(app, 'POST', '/api/extensions/:id/revoke', { roles: ['principal', 'partner'], body: z.object({ reason: text(300) }) }, async ({ t, params, body, user }) => {
+  route(app, 'POST', '/api/extensions/:id/revoke', { can: 'due_dates', body: z.object({ reason: text(300) }) }, async ({ t, params, body, user }) => {
     if (!(await t.run('update extensions set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null', [params.id, user.id]))) fail(404, 'Extension not found');
-    return { moved: (await syncObligations(t, { cause: 'extension_revoked', extensionId: params.id, note: body.reason })).moved };
+    return syncFirm(t, { cause: 'extension_revoked', extensionId: params.id, note: body.reason }, 'Moving dates back');
   });
 
   route(app, 'POST', '/api/holidays', { roles: ['principal'], body: z.object({ day: dayString, name: text(100) }) }, async ({ t, body }) => {
     await t.q('insert into holidays (firm_id, day, name) values ($1,$2,$3) on conflict (firm_id, day) do update set name=excluded.name', [t.ctx.firmId, body.day, body.name]);
-    return { moved: (await syncObligations(t, { cause: 'rule', note: `Holiday added: ${body.name}` })).moved };
+    return syncFirm(t, { cause: 'rule', note: `Holiday added: ${body.name}` }, `Adding the holiday ${body.name}`);
   });
   route(app, 'DELETE', '/api/holidays/:day', { roles: ['principal'] }, async ({ t, params }) => {
     await t.q('delete from holidays where day=$1', [dayString.parse(params.day)]);
-    return { moved: (await syncObligations(t, { cause: 'rule', note: 'Holiday removed' })).moved };
+    return syncFirm(t, { cause: 'rule', note: 'Holiday removed' }, 'Removing a holiday');
   });
 
-  route(app, 'POST', '/api/calendar/sync', { roles: FIRM_VIEW }, ({ t }) => syncObligations(t));
+  route(app, 'POST', '/api/calendar/sync', { can: 'due_dates' }, ({ t }) => syncFirm(t, {}, 'Checking every due date'));
 
-  route(app, 'GET', '/api/templates', { roles: FIRM_VIEW }, ({ t }) => t.q('select * from task_templates order by adhoc, title'));
+  route(app, 'GET', '/api/templates', { office: true }, ({ t }) => t.q('select * from task_templates order by adhoc, title'));
   route(app, 'PATCH', '/api/templates/:id', {
-    roles: ['principal', 'partner'],
+    can: 'due_dates',
     body: z.object({
       checklist: z.array(z.object({ label: text(200), required: z.boolean() })).max(40).optional(), estimate_minutes: z.number().int().min(0).max(100000).optional(), requires_signer: z.boolean().optional(),
     }),

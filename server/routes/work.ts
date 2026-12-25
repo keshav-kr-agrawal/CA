@@ -5,32 +5,13 @@ import { json, type Tx } from '../db.ts';
 import { AppError, fail, found } from '../errors.ts';
 import { checkAck } from '../domain/identifiers.ts';
 import { checklistRows } from '../engine/sync.ts';
-import { blank, dayString, has, OFFICE, route, text, uuid, type User } from '../http.ts';
-import { dueMoneyCount, outstandingGroups } from '../domain/tiles.ts';
+import { activeStaff, blank, can, dayString, has, onlyMine, route, text, uuid, type User } from '../http.ts';
+import { dueMoneyCount, outstandingCount } from '../domain/tiles.ts';
+import { SLICES, STAGES, WAITING_ON_ME, workFilter, workWhere, type Slice } from '../domain/filters.ts';
+import { assignTasks, type AssignPatch } from '../domain/assign.ts';
+import { person, startJob, STEPS } from '../bulk.ts';
 
-/**
- * Named slices of work_items. The morning screen counts with these and the list pages filter with these,
- * so a number and the list behind it cannot disagree.
- */
-export const SLICES = {
-  open: 'w.is_open',
-  due10: 'w.is_open and w.statutory_due between app_today() and app_today() + 10',
-  due10_risk: 'w.is_open and w.statutory_due between app_today() and app_today() + 10 and w.at_risk',
-  due10_ok: 'w.is_open and w.statutory_due between app_today() and app_today() + 10 and not w.at_risk',
-  overdue: 'w.is_open and w.statutory_due < app_today()',
-  held: 'w.is_open and w.task_id is null',
-  blocked: `w.status = 'blocked'`,
-  in_review: `w.status = 'in_review'`,
-  unverified: `w.status = 'filed' and w.verification_status = 'pending'`,
-  notices: `w.task_type = 'NOTICE' and w.created_at >= app_today() - 7`,
-  staff_word: `w.filing_basis = 'staff'`,
-  done: 'not w.is_open',
-  all: 'true',
-} as const;
-export type Slice = keyof typeof SLICES;
-
-const WAITING_ON_ME = `(w.status = 'in_review' and ((w.review_stage = 'review' and w.reviewer_id = $U) or (w.review_stage = 'sign' and w.signer_id = $U)))`;
-
+const CARDS = 15;
 async function loadTask(t: Tx, id: string, lock = false) {
   return found(await t.one(`select * from tasks where id=$1 ${lock ? 'for update' : ''}`, [id]), 'Task not found');
 }
@@ -52,63 +33,84 @@ export async function setStatus(t: Tx, task: any, status: string, extra: Record<
 }
 
 const isReviewer = (task: any, u: User) => task.reviewer_id === u.id || task.signer_id === u.id;
-const mayWork = (task: any, u: User) => task.assigned_to === u.id || has(u, 'principal', 'partner', 'manager');
+const mayWork = (task: any, u: User) => task.assigned_to === u.id || can(u, 'approve_work');
+
+const assignInput = z.object({ assigned_to: uuid.optional(), reviewer_id: blank(uuid).optional(), signer_id: blank(uuid).optional(), due_on: dayString.optional(), priority: z.number().int().min(0).max(2).optional() });
+async function checkPeople(t: Tx, p: AssignPatch): Promise<void> {
+  await activeStaff(t, [p.assigned_to]);
+  await activeStaff(t, [p.reviewer_id, p.signer_id], 'approve_work');
+}
+// Finished work and work already with this person are passed over, so the filter can be run again safely.
+STEPS.assign = async (t, job) => {
+  const user = await person(t, job.created_by, 'assign_work');
+  const w = await workWhere(t, user, job.params.filter);
+  const n = w.params.length + 1;
+  const rows = await t.q(`select w.key, w.task_id from work_items w where ${w.sql} and w.is_open and w.task_id is not null and ($${n}::uuid is null or w.key > $${n}) order by w.key limit 500`, [...w.params, job.cursor]);
+  if (rows.length) await assignTasks(t, rows.map((r) => r.task_id), job.params.patch, false);
+  return { cursor: rows.at(-1)?.key ?? job.cursor, done: rows.length, finished: rows.length < 500 };
+};
 
 export function workRoutes(app: FastifyInstance): void {
   route(app, 'GET', '/api/work', {
-    query: z.object({
-      slice: z.enum(Object.keys(SLICES) as [Slice, ...Slice[]]).default('open'),
-      mine: z.enum(['1']).optional(), waiting: z.enum(['1']).optional(), assignee: uuid.optional(), group: uuid.optional(), entity: uuid.optional(),
-      type: z.string().max(60).optional(), q: z.string().max(100).optional(), day: dayString.optional(), risk: z.enum(['1']).optional(),
-      limit: z.coerce.number().int().min(1).max(1000).default(200),
-    }),
+    query: workFilter.extend({ limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().min(0).default(0) }),
   }, async ({ t, user, query }) => {
-    const p: unknown[] = [];
-    const bind = (v: unknown) => `$${p.push(v)}`;
-    const where: string[] = [SLICES[query.slice]];
-    if (query.mine) where.push(`w.assigned_to = ${bind(user.id)}`);
-    if (query.waiting) where.push(WAITING_ON_ME.replaceAll('$U', bind(user.id)));
-    if (query.assignee) where.push(`w.assigned_to = ${bind(query.assignee)}`);
-    if (query.group) where.push(`w.client_group_id = ${bind(query.group)}`);
-    if (query.entity) where.push(`w.entity_id = ${bind(query.entity)}`);
-    if (query.type) where.push(`w.task_type = ${bind(query.type)}`);
-    if (query.day) where.push(`w.statutory_due = ${bind(query.day)}`);
-    if (query.risk) where.push('w.at_risk');
-    if (query.q) {
-      const like = bind(`%${query.q.replace(/[%_\\]/g, '\\$&')}%`);
-      where.push(`(w.group_name ilike ${like} or w.entity_name ilike ${like} or w.title ilike ${like} or w.registration ilike ${like})`);
-    }
-    const sql = `from work_items w where ${where.join(' and ')}`;
-    const rows = await t.q(`select w.*, count(*) over() as total ${sql} order by w.is_open desc, case when w.is_open then w.due_on end, w.priority desc nulls last, w.statutory_due desc, w.id limit ${query.limit}`, p);
-    return { total: rows[0]?.total ?? 0, rows };
+    const w = await workWhere(t, user, query);
+    const total = (await t.one(`select count(*)::int n from work_items w where ${w.sql}`, w.params))!.n;
+    // Pick the page first; names are then looked up for that page alone.
+    const order = query.group || query.entity ? 'w.is_open desc, case when w.is_open then w.due_on end, w.priority desc nulls last, w.statutory_due desc, w.key' : ['done', 'all', 'staff_word'].includes(query.slice) ? 'w.statutory_due desc, w.key' : 'w.due_on, w.statutory_due, w.key';
+    const rows = total ? await t.q(`select w.* from work_items w where w.key = any(array(select w.key from work_items w where ${w.sql} order by ${order} limit ${query.limit} offset ${query.offset})) order by ${order}`, w.params) : [];
+    return { total, rows };
   });
 
-  route(app, 'GET', '/api/morning', { roles: OFFICE }, async ({ t, user }) => {
+  // ---- status of everything, counted by type of work or by person. Each number opens the list it counts.
+  const BY = {
+    type: { key: 'w.task_type', name: 'max(w.title)', join: '' },
+    assignee: { key: 'w.assigned_to', name: 'max(u.name)', join: 'left join users u on u.id = w.assigned_to' },
+    partner: { key: 'g.primary_partner_id', name: 'max(u.name)', join: 'join client_groups g on g.id = w.client_group_id join users u on u.id = g.primary_partner_id' },
+    manager: { key: 'g.primary_manager_id', name: 'max(u.name)', join: 'join client_groups g on g.id = w.client_group_id join users u on u.id = g.primary_manager_id' },
+  } as const;
+  route(app, 'GET', '/api/board', { query: workFilter.omit({ slice: true, stage: true }).extend({ by: z.enum(['type', 'assignee', 'partner', 'manager']).default('type'), from: dayString, to: dayString }) }, async ({ t, user, query }) => {
+    const { by, ...filter } = query;
+    const w = await workWhere(t, user, { ...filter, slice: 'all' });
+    const b = BY[by];
+    const stages = Object.entries(STAGES).map(([k, sql]) => `count(*) filter (where ${sql})::int as ${k}`).join(', ');
+    const rows = await t.q(`select ${b.key} as id, ${b.name} as name, count(*)::int total, ${stages}, count(*) filter (where w.is_open and w.statutory_due < app_today())::int late
+        from work w ${b.join} where ${w.sql} group by 1 order by 2 nulls last`, w.params);
+    return { rows };
+  });
+
+  route(app, 'GET', '/api/morning', { office: true }, async ({ t, user }) => {
+    const mine = onlyMine(user, 'w.client_group_id');
     const count = (s: Slice) => `count(*) filter (where ${SLICES[s]})::int as ${s}`;
-    // One pass over the firm's work feeds the counts, the ten-day strip and the list.
-    const { counts, days, risk } = (await t.one(
-      `with w as materialized (select * from work_items)
-       select (select row_to_json(c) from (select ${(['due10', 'due10_risk', 'due10_ok', 'overdue', 'held', 'unverified', 'notices', 'blocked', 'in_review', 'staff_word'] as Slice[]).map(count).join(', ')},
-           count(*) filter (where ${WAITING_ON_ME.replaceAll('$U', '$1')})::int as waiting from w) c) as counts,
+    // What is due soon or late is read once, for its counts and the ten-day strip. Everything else has an index of its own, so nothing here reads the firm's whole work.
+    const { counts, days } = (await t.one(
+      `with w as materialized (select w.is_open, w.statutory_due, w.at_risk from work_items w where ${mine} and w.is_open and w.statutory_due <= app_today() + 10)
+       select (select row_to_json(c) from (select ${(['due10', 'due10_risk', 'due10_ok', 'overdue'] as Slice[]).map(count).join(', ')},
+           ${(['held', 'unverified', 'notices', 'blocked', 'in_review', 'staff_word'] as Slice[]).map((s) => `(select count(*)::int from work w where ${mine} and ${SLICES[s]}) as ${s}`).join(', ')},
+           (select count(*)::int from work w where ${mine} and ${WAITING_ON_ME.replaceAll('$U', '$1')}) as waiting from w) c) as counts,
          (select json_agg(x order by x.day) from (
-           select d::date::text as day, count(w.id) filter (where w.at_risk)::int as risk, count(w.id) filter (where not w.at_risk)::int as ok,
+           select d::date::text as day, count(w.is_open) filter (where w.at_risk)::int as risk, count(w.is_open) filter (where not w.at_risk)::int as ok,
              exists (select 1 from holidays h where h.day = d::date) or extract(dow from d)::int = any((select weekend_days from firms)::int[]) as off
            from generate_series(app_today(), app_today() + 10, interval '1 day') d
-           left join w on w.is_open and w.statutory_due = d::date group by d) x) as days,
-         (select coalesce(json_agg(x order by x.statutory_due, x.group_name), '[]') from (
-           select * from w where ${SLICES.due10_risk} or (${SLICES.overdue}) order by w.statutory_due, w.group_name limit 12) x) as risk`, [user.id]))!;
+           left join w on w.statutory_due = d::date group by d) x) as days`, [user.id]))!;
+    const risk = await t.q(`select w.* from work_items w where w.key = any(array(
+        select w.key from work_items w where ${mine} and w.is_open and w.at_risk and w.statutory_due <= app_today() + 10 order by w.statutory_due, w.key limit 12)) order by w.statutory_due, w.group_name`);
     const load = await t.q('select l.*, u.name, u.roles from app_staff_load() l join users u on u.id = l.user_id order by l.minutes_7d::numeric / greatest(l.capacity, 1) desc, u.name');
-    const documents = (await outstandingGroups(t, 7)).length;
-    const fees = has(user, 'principal', 'partner', 'admin') ? await dueMoneyCount(t, 60) : null;
+    const documents = await outstandingCount(t, 7, onlyMine(user, 'k.client_group_id'));
+    const fees = can(user, 'fees') ? await dueMoneyCount(t, 60) : null;
     const rules = (await t.one('select count(*)::int n from due_rules r where active and confirmed_at is null and version = (select max(version) from due_rules x where x.code = r.code)'))!.n;
     return { counts, days, risk, load, documents, fees, unconfirmedRules: rules };
   });
 
-  route(app, 'GET', '/api/load', { roles: OFFICE }, async ({ t }) => {
+  route(app, 'GET', '/api/load', { office: true, query: z.object({ cards: z.enum(['1']).optional() }) }, async ({ t, query }) => {
     const people = await t.q(`select l.*, u.name, u.roles, u.designation,
-        (select count(*) from tasks k where k.assigned_to = u.id and k.status in ('not_started','in_progress','blocked'))::int as visible_tasks
+        (select count(*) from work k where k.assigned_to = u.id and k.is_open and k.status in ('not_started','in_progress','blocked'))::int as visible_tasks
       from app_staff_load() l join users u on u.id = l.user_id order by u.name`);
-    return { people };
+    // The next few pieces for each person. The rest are one click away.
+    const cards = query.cards ? await t.q(`select w.* from users u cross join lateral (
+        select k.key from work k where k.assigned_to = u.id and k.is_open and k.status in ('not_started','in_progress','blocked') order by k.due_on, k.key limit ${CARDS}) x
+      join work_items w on w.key = x.key where u.status = 'active' order by w.due_on, w.key`) : undefined;
+    return { people, cards };
   });
 
   // ---- one task, everything a reviewer or preparer needs on one screen
@@ -146,7 +148,7 @@ export function workRoutes(app: FastifyInstance): void {
   // ---- ad hoc work: a client request or an internal decision
   route(app, 'GET', '/api/task-types', {}, ({ t }) => t.q('select task_type, title, adhoc, estimate_minutes from task_templates order by adhoc desc, title'));
   route(app, 'POST', '/api/tasks', {
-    roles: OFFICE,
+    can: 'assign_work',
     body: z.object({
       entity_id: uuid, task_type: text(60), title: text(200), reason: text(500), origin: z.enum(['client_request', 'internal']),
       due_on: dayString, assigned_to: uuid, reviewer_id: blank(uuid), signer_id: blank(uuid), estimate_minutes: z.number().int().min(0).max(100000).nullish(), priority: z.number().int().min(0).max(2).default(0),
@@ -155,6 +157,7 @@ export function workRoutes(app: FastifyInstance): void {
     const e = found(await t.one('select id, client_group_id, entity_type from entities where id=$1', [body.entity_id]), 'Client entity not found');
     const tpl = found(await t.one('select * from task_templates where task_type=$1', [body.task_type]), 'Unknown type of work');
     if (tpl.requires_signer && !body.signer_id) fail(422, 'This work needs a signing partner');
+    await checkPeople(t, body);
     if (body.reviewer_id === body.assigned_to) fail(422, 'The reviewer has to be someone other than the owner');
     const id = randomUUID();
     await t.insert('tasks', {
@@ -169,27 +172,23 @@ export function workRoutes(app: FastifyInstance): void {
 
   // ---- assignment, one or many at once
   route(app, 'POST', '/api/tasks/assign', {
-    roles: OFFICE,
+    can: 'assign_work',
     partial: true,
-    body: z.object({ ids: z.array(uuid).min(1).max(500), assigned_to: uuid.optional(), reviewer_id: blank(uuid).optional(), signer_id: blank(uuid).optional(), due_on: dayString.optional(), priority: z.number().int().min(0).max(2).optional() }),
+    body: assignInput.extend({ ids: z.array(uuid).min(1).max(500) }),
   }, async ({ t, body }) => {
-    const tasks = await t.q('select * from tasks where id = any($1) for update', [body.ids]);
-    if (tasks.length !== new Set(body.ids).size) fail(404, 'Some of these tasks were not found');
-    for (const k of tasks) {
-      if (['filed', 'verified', 'closed', 'cancelled'].includes(k.status)) fail(409, `"${k.title}" is already finished`);
-      const patch: Record<string, unknown> = { assigned_to: body.assigned_to, reviewer_id: body.reviewer_id, signer_id: body.signer_id, due_on: body.due_on, priority: body.priority };
-      if (body.due_on && k.statutory_due && body.due_on > k.statutory_due) fail(422, 'The internal date cannot be after the statutory date');
-      const owner = body.assigned_to ?? k.assigned_to;
-      const reviewer = body.reviewer_id === undefined ? k.reviewer_id : body.reviewer_id;
-      if (owner === reviewer) {
-        // Handing work to its own reviewer: the client's partner reviews instead, unless that is also the owner.
-        if (body.reviewer_id !== undefined) fail(422, 'The reviewer has to be someone other than the owner');
-        const g = (await t.one('select primary_partner_id from client_groups where id=$1', [k.client_group_id]))!;
-        patch.reviewer_id = g.primary_partner_id === owner ? null : g.primary_partner_id;
-      }
-      await t.update('tasks', k.id, patch);
-    }
-    return { assigned: tasks.length, warning: body.assigned_to ? await capacityWarning(t, body.assigned_to) : null };
+    const { ids, ...patch } = body;
+    await checkPeople(t, patch);
+    return { assigned: await assignTasks(t, ids, patch, true), warning: patch.assigned_to ? await capacityWarning(t, patch.assigned_to) : null };
+  });
+  // Everything a filter matches, however many pages that is.
+  route(app, 'POST', '/api/work/assign-all', { can: 'assign_work', body: z.object({ filter: workFilter, patch: assignInput }) }, async ({ t, body, user }) => {
+    if (!Object.values(body.patch).some((v) => v !== undefined)) fail(422, 'Choose who takes this work');
+    await checkPeople(t, body.patch);
+    const w = await workWhere(t, user, body.filter);
+    if (w.cut) fail(422, 'This search matches too much to assign at once. Use the filters instead.');
+    const n = (await t.one(`select count(*)::int n from work_items w where ${w.sql} and w.is_open and w.task_id is not null`, w.params))!.n;
+    if (!n) fail(422, 'Nothing here can be assigned');
+    return startJob(t, 'assign', `Assigning ${n.toLocaleString('en-IN')} tasks`, body, n);
   });
 
   // ---- progress
@@ -208,7 +207,7 @@ export function workRoutes(app: FastifyInstance): void {
     if (!from[body.to]!.includes(k.status)) fail(409, `This cannot go from "${k.status.replace('_', ' ')}" to "${body.to.replace('_', ' ')}"`);
     if (body.to === 'closed' && k.needs_verification && k.status !== 'verified') fail(409, 'This return is filed but not verified. An unverified return is treated as not filed.');
     if (body.to === 'cancelled') {
-      if (!has(user, 'principal', 'partner', 'manager')) fail(403, 'Ask your manager to cancel this');
+      if (!can(user, 'assign_work')) fail(403, 'Ask your manager to cancel this');
       await t.update('tasks', k.id, { status: 'cancelled', cancelled_reason: body.reason, review_stage: null });
       if (k.obligation_id) await t.update('obligations', k.obligation_id, { status: 'cancelled', cancelled_reason: body.reason });
       return;
@@ -234,7 +233,7 @@ export function workRoutes(app: FastifyInstance): void {
   }, async ({ t, params, body, user }) => {
     const c = found(await t.one('select * from checklist_items where id=$1 for update', [params.id]), 'Checklist item not found');
     const now = new Date();
-    if (body.to === 'waived' && !has(user, 'principal', 'partner', 'manager')) fail(403, 'Only a manager or partner can waive a document');
+    if (body.to === 'waived' && !can(user, 'approve_work')) fail(403, 'Only a manager or partner can waive a document');
     if (body.to === 'received' && body.document_id) found(await t.one('select id from documents where id=$1 and client_group_id=$2', [body.document_id, c.client_group_id]), 'Document not found');
     await t.update('checklist_items', c.id, {
       state: body.to,
@@ -280,8 +279,10 @@ export function workRoutes(app: FastifyInstance): void {
     if (body.action !== 'approved' && !body.comments) fail(422, body.action === 'returned' ? 'Say what has to be corrected' : 'Say why there is no second review');
     const named = k.review_stage === 'sign' ? k.signer_id : k.reviewer_id;
     if (body.action === 'review_skipped') {
-      if (!has(user, 'principal', 'partner')) fail(403, 'Only a partner can record that review was skipped');
-    } else if (named ? named !== user.id && !has(user, 'principal') : !has(user, 'principal', 'partner', 'manager')) {
+      if (!has(user, 'principal', 'partner') || !can(user, 'approve_work')) fail(403, 'Only a partner can record that review was skipped');
+    } else if (!can(user, 'approve_work')) {
+      fail(403, 'An administrator has not given you permission to approve work');
+    } else if (named && named !== user.id && !has(user, 'principal')) {
       fail(403, k.review_stage === 'sign' ? 'This is waiting for the signing partner' : 'This is waiting for someone else to review');
     }
     await t.insert('review_events', { id: randomUUID(), client_group_id: k.client_group_id, task_id: k.id, version: k.current_version, stage: k.review_stage, reviewer_id: user.id,
@@ -323,7 +324,7 @@ export function workRoutes(app: FastifyInstance): void {
   });
 
   // A defect or a notice against a filed return reopens the work; the old filing record stays, marked superseded.
-  route(app, 'POST', '/api/tasks/:id/reopen', { roles: ['principal', 'partner', 'manager'], body: z.object({ cause: z.enum(['defect_raised', 'notice_received', 'recorded_in_error']), note: text(500) }) }, async ({ t, params, body }) => {
+  route(app, 'POST', '/api/tasks/:id/reopen', { can: 'approve_work', body: z.object({ cause: z.enum(['defect_raised', 'notice_received', 'recorded_in_error']), note: text(500) }) }, async ({ t, params, body }) => {
     const k = await loadTask(t, params.id!, true);
     if (!['filed', 'verified', 'closed'].includes(k.status)) fail(409, 'Only finished work can be reopened');
     await t.q('update filing_records set superseded_at=now() where task_id=$1 and superseded_at is null', [k.id]);
