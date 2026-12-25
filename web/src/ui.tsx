@@ -6,6 +6,8 @@ export interface Me {
   user: { id: string; name: string; roles: string[]; perms: string[] };
   firm: any;
   people: { id: string; name: string; roles: string[]; status: string; approver: boolean }[];
+  /** Repeating work this firm made for itself and gives to clients by name. */
+  own: { code: string; name: string }[];
   today: string;
   session: string;
   mail: { email: boolean; inbound: string };

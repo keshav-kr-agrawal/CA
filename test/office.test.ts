@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { close, gstin, newClient, newFirm, pan, TODAY, type Firm } from './helpers.ts';
-import { entityTypeOf, guess, parseCsv } from '../server/domain/import.ts';
+import { entityTypeOf, guess } from '../server/domain/import.ts';
+import { parseCsv } from '../server/domain/parse.ts';
 import { checkAck, parseGstin } from '../server/domain/identifiers.ts';
-import { csv, invoiceTax } from '../server/routes/billing.ts';
+import { csv } from '../server/routes/billing.ts';
+import { invoiceTax } from '../server/domain/tax.ts';
 
 let F: Firm;
 before(async () => { F = await newFirm('office'); });

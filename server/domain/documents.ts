@@ -53,7 +53,7 @@ export async function addDocument(t: Tx, d: NewDocument): Promise<{ id: string; 
   }
   const digest = sha256(d.bytes).toString('hex');
   const receive = async (docId: string) => {
-    if (d.itemId) await receiveItem(t, d.itemId, docId);
+    if (d.itemId) await receiveItem(t, d.itemId, docId, !d.linkId);
   };
   const same = await t.one(`select id from documents where client_group_id is not distinct from $1 and entity_id is not distinct from $2 and sha256=$3 and purged_at is null`, [d.groupId, entityId, digest]);
   if (same) {
@@ -77,15 +77,16 @@ export async function addDocument(t: Tx, d: NewDocument): Promise<{ id: string; 
 }
 
 /** Marks the item received, and with it the same document wanted by other open work for the same entity, registration and period. */
-export async function receiveItem(t: Tx, itemId: string, documentId: string): Promise<void> {
+/** Marks a request as received, and the same request on other open work for the period. Finished work never changes; a client cannot undo a waiver. */
+export async function receiveItem(t: Tx, itemId: string, documentId: string, byStaff: boolean): Promise<void> {
   await t.q(
     `update checklist_items set state='received', received_at=now(), received_document_id=$2, rejected_reason=null, waived_by=null, waived_at=null, waived_reason=null
-      where id=$1 or id in (
+      where (id=$1 and ($3 or state <> 'waived') and exists (select 1 from tasks k where k.id = checklist_items.task_id and case when $3 then k.status not in ('filed','verified','closed','cancelled') else k.status in ('not_started','in_progress','blocked') end)) or id in (
         select s.id from checklist_items c join tasks k on k.id = c.task_id join obligations o on o.id = k.obligation_id
           join obligations p on p.entity_id = o.entity_id and p.period_key = o.period_key and p.registration_id is not distinct from o.registration_id
           join tasks x on x.obligation_id = p.id and x.status in ('not_started','in_progress','blocked')
           join checklist_items s on s.task_id = x.id and s.label = c.label and s.state in ('not_asked','asked','rejected')
-         where c.id=$1)`, [itemId, documentId]);
+         where c.id=$1 and k.status in ('not_started','in_progress','blocked','in_review','to_sign','approved'))`, [itemId, documentId, byStaff]);
 }
 
 export async function readDocument(t: Tx, id: string): Promise<{ row: any; bytes: Buffer }> {
@@ -112,19 +113,4 @@ export async function setRetention(t: Tx, ids: string[]): Promise<void> {
            (((coalesce(o.period_end, d.received_at::date)) + make_interval(years => coalesce((f.settings #>> '{retention,income_tax_years}')::int, 8)))::date, 'Income tax records')
          ) c(until, basis) where c.until is not null order by c.until desc limit 1) x
        where d.id = any($1)) r where r.id = d.id and (d.retention_until is distinct from r.until or d.retention_basis is distinct from r.basis)`, [ids]);
-}
-
-/** Pulls searchable text out of PDFs. A scan without a text layer ends up as 'none', never as a guess. */
-export async function extractText(bytes: Buffer, mime: string): Promise<string> {
-  if (mime !== 'application/pdf') return bytes.toString('utf8').slice(0, 1_000_000);
-  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const task = getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: false, verbosity: 0 } as any);
-  const pdf = await task.promise;
-  let out = '';
-  for (let n = 1; n <= Math.min(pdf.numPages, 300) && out.length < 1_000_000; n++) {
-    const content = await (await pdf.getPage(n)).getTextContent();
-    out += `${content.items.map((i: any) => i.str ?? '').join(' ')}\n`;
-  }
-  await task.destroy();
-  return out.trim();
 }

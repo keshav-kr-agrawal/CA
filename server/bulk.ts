@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { tx, type Tx } from './db.ts';
 import { AppError } from './errors.ts';
 import { can, loadUser, PERMISSIONS, type Perm, type User } from './http.ts';
-import { kickBulk } from './jobs.ts';
+import { firmActive, kickBulk } from './jobs.ts';
 import { syncObligations, type SyncResult } from './engine/sync.ts';
 
 /**
@@ -10,9 +10,9 @@ import { syncObligations, type SyncResult } from './engine/sync.ts';
  * transaction, so after a crash or a restart the job carries on from the last batch: nothing is skipped or done twice.
  */
 export interface Job { id: string; kind: Kind; params: any; total: number; done: number; cursor: string | null; result: any; created_by: string }
-export type Kind = 'calendar' | 'import' | 'allocate' | 'assign' | 'chase';
+export type Kind = 'calendar' | 'import' | 'allocate' | 'assign' | 'chase' | 'bill' | 'issue';
 /** These act for a person and see only what that person may see. The others keep the whole firm in order. */
-const AS_PERSON: Kind[] = ['allocate', 'assign', 'chase'];
+const AS_PERSON: Kind[] = ['allocate', 'assign', 'chase', 'bill', 'issue'];
 export interface Step { cursor: string | null; done: number; result?: any; finished: boolean }
 export const STEPS = {} as Record<Kind, (t: Tx, job: Job) => Promise<Step>>;
 
@@ -38,9 +38,11 @@ export async function runBulk(firmId: string, stopping: () => boolean): Promise<
         select id from bulk_jobs where state='queued' or (state='running' and touched_at < now() - interval '2 minutes') order by created_at limit 1 for update skip locked) returning *`));
     if (!job) return;
     try {
-      for (let finished = false; !finished; ) {
-        if (stopping()) { await tx(sys, (t) => t.q(`update bulk_jobs set state='queued' where id=$1`, [job.id])); return; }
+      for (let finished = false, waiting = false; !finished; ) {
+        // Shutting down, or the firm was suspended: it carries on from here later.
+        if (stopping() || waiting) { await tx(sys, (t) => t.q(`update bulk_jobs set state='queued' where id=$1`, [job.id])); return; }
         await tx({ firmId, userId: job.created_by, system: !AS_PERSON.includes(job.kind), actor: 'background job' }, async (t) => {
+          if (!(await firmActive(t))) { waiting = true; return; }
           const s = await STEPS[job.kind](t, job);
           job.cursor = s.cursor;
           job.done += s.done;

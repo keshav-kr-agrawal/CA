@@ -8,6 +8,7 @@ import { MyWork } from './pages/MyWork.tsx';
 import { WorkList } from './pages/WorkList.tsx';
 import { TaskPage } from './pages/Task.tsx';
 import { StatusBoard } from './pages/Status.tsx';
+import { Messages } from './pages/Messages.tsx';
 import { Jobs } from './pages/Jobs.tsx';
 import { Team } from './pages/Team.tsx';
 import { Clients } from './pages/Clients.tsx';
@@ -25,7 +26,7 @@ export default function App() {
   const [me, set] = useState<Me | null | undefined>(undefined);
   const [error, setError] = useState('');
   const load = () => call<Me>('GET', '/api/me').then(set, (e: ApiError) => (e.status === 401 ? set(null) : setError(e.message)));
-  useEffect(() => { void load(); if ('serviceWorker' in navigator && window.isSecureContext) void navigator.serviceWorker.register('/sw.js').catch(() => {}); return signedOut.on(() => set(null)); }, []);
+  useEffect(() => { void load(); if ('serviceWorker' in navigator && window.isSecureContext) void navigator.serviceWorker.register('/sw.js').catch(() => {}); addEventListener('me-changed', load); const off = signedOut.on(() => set(null)); return () => { off(); removeEventListener('me-changed', load); }; }, []);
   if (location.pathname === '/setup') return <Setup />;
   if (error) return <div className="signin"><p className="error">{error}</p><button className="btn plain" onClick={() => location.reload()}>Try again</button></div>;
   if (me === undefined) return null;
@@ -46,7 +47,7 @@ function Shell() {
         <strong>{firm.legal_name}</strong>
         {can.office ? <>
           <div>{item('/', 'Morning')}{item('/status', 'Status')}{item('/work', 'Work')}{item('/review', 'Waiting for me', waiting)}{item('/mine', 'My tasks')}{item('/team', 'Team load')}</div>
-          <div>{item('/clients', 'Clients')}{item('/chase', 'Documents needed')}{item('/documents', 'Documents')}{can.add && item('/pipeline', 'Enquiries')}{can.fees && item('/billing', 'Billing')}{item('/registers', 'DSC and UDIN')}</div>
+          <div>{item('/clients', 'Clients')}{item('/chase', 'Documents needed')}{item('/documents', 'Documents')}{item('/messages', 'Messages')}{can.add && item('/pipeline', 'Enquiries')}{can.fees && item('/billing', 'Billing')}{item('/registers', 'DSC and UDIN')}</div>
           <div>{item('/due-dates', 'Due dates')}{item('/settings', can.admin ? 'Settings' : 'My account')}</div>
         </> : <div>{item('/', 'My work')}{can.approve && item('/review', 'Waiting for me', waiting)}{item('/clients', 'Clients')}{item('/documents', 'Documents')}{can.add && item('/pipeline', 'Enquiries')}{can.fees && item('/billing', 'Billing')}{item('/settings', 'Account')}</div>}
         <div className="foot"><button onClick={() => call('POST', '/api/logout', {}).finally(() => location.assign('/'))}>Sign out <span className="signout-name">{user.name.split(' ')[0]}</span></button></div>
@@ -66,6 +67,7 @@ function Shell() {
         <Route path="/pipeline"><Pipeline /></Route>
         <Route path="/chase"><Chase /></Route>
         <Route path="/documents"><Documents /></Route>
+        <Route path="/messages"><Messages /></Route>
         <Route path="/share"><Share /></Route>
         <Route path="/billing"><Billing /></Route>
         <Route path="/registers"><Registers /></Route>

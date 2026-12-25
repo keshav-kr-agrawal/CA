@@ -7,6 +7,8 @@ import { Rows } from './Import.tsx';
 const SEEN = 'jobs-seen';
 const said = (j: any): string => j.kind === 'import' ? `${plural(j.result.clients ?? 0, 'client')} added${j.result.left_out ? `, ${plural(j.result.left_out, 'row')} left out` : ''}.`
   : j.kind === 'chase' ? `${plural(j.result.queued ?? 0, 'reminder')} ready${j.result.no_contact ? `, ${count(j.result.no_contact)} skipped because no contact has agreed` : ''}.`
+  : j.kind === 'bill' ? `${plural(j.result.invoices ?? 0, 'draft')} ready to look at under Billing.`
+  : j.kind === 'issue' ? `${plural(j.result.invoices ?? 0, 'invoice')} issued${j.result.told ? `, ${plural(j.result.told, 'message')} written` : ''}${j.result.no_contact ? `, ${count(j.result.no_contact)} not told because no contact has agreed` : ''}.`
   : j.kind === 'calendar' ? `${count(j.result.moved ?? 0)} dates moved, ${count(j.result.created ?? 0)} filings added.` : `${count(j.done)} done.`;
 
 /** Long work started by this person (or, for an admin, by anyone): how far it has got, and how it ended. */
@@ -14,7 +16,7 @@ export function Jobs() {
   const { user } = useMe();
   const [jobs, setJobs] = useState<any[]>([]);
   const [seen, setSeen] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(SEEN) ?? '[]'); } catch { return []; } });
-  const active = useRef(new Set<string>());
+  const ended = useRef<Set<string> | null>(null);
   useEffect(() => {
     let timer = 0;
     let gone = false;
@@ -22,11 +24,12 @@ export function Jobs() {
       const list: any[] = await call('GET', '/api/jobs').catch(() => []);
       if (gone) return;
       setJobs(list);
-      const now = new Set(list.filter((j) => ['queued', 'running'].includes(j.state)).map((j) => j.id as string));
-      // Something finished since the last look: the lists on screen are out of date.
-      if ([...active.current].some((id) => !now.has(id))) refresh();
-      active.current = now;
-      timer = window.setTimeout(look, now.size ? 2500 : 20_000);
+      const busy = list.some((j) => ['queued', 'running'].includes(j.state));
+      const over = new Set(list.filter((j) => !['queued', 'running'].includes(j.state)).map((j) => j.id as string));
+      // Something finished since the last look, perhaps too fast to have been seen running: the lists on screen are out of date.
+      if (ended.current && [...over].some((id) => !ended.current!.has(id))) refresh();
+      ended.current = over;
+      timer = window.setTimeout(look, busy ? 2500 : 20_000);
     };
     void look();
     const soon = () => { clearTimeout(timer); timer = window.setTimeout(look, 600); };

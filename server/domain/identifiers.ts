@@ -50,3 +50,20 @@ export function checkAck(type: string, raw: string): string {
   if (!re.test(v)) throw new AppError(422, message);
   return v;
 }
+
+/** What an acknowledgement looks like inside a file, and a word the file has to carry before a plain number is believed. */
+const IN_TEXT: Record<string, [RegExp, RegExp]> = {
+  ARN: [/\b[A-Z]{2}\d{2}(?:0[1-9]|1[0-2])\d{8}[0-9A-Z]\b/g, /./],
+  ITR_ACK: [/\b\d{15}\b/g, /acknowledg/i],
+  TOKEN: [/\b\d{15}\b/g, /token|receipt/i],
+  SRN: [/\b[A-Z]{1,2}\d{7,8}\b/g, /\bSRN\b|service request/i],
+};
+/** Candidates found in a document's text, each with the words around it. Only ever a suggestion for a person to check. */
+export function findAcks(type: string | null, body: string): { value: string; around: string }[] {
+  const p = IN_TEXT[type ?? ''];
+  if (!p || !p[1].test(body)) return [];
+  const out = new Map<string, string>();
+  for (const m of body.matchAll(p[0])) if (!out.has(m[0])) out.set(m[0], body.slice(Math.max(0, m.index - 60), m.index + m[0].length + 40).replace(/\s+/g, ' ').trim());
+  // Several different numbers in one file is a list, not an acknowledgement.
+  return out.size > 3 ? [] : [...out].map(([value, around]) => ({ value, around }));
+}

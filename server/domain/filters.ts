@@ -17,6 +17,7 @@ export const SLICES = {
   in_review: `w.status = 'in_review'`,
   unverified: `w.status = 'filed' and w.verification_status = 'pending'`,
   notices: `w.task_type = 'NOTICE' and w.created_at >= app_today() - 7`,
+  client_late: `w.is_open and w.task_id in (select a.task_id from client_actions a where a.status = 'requested' and a.escalate_at < now())`,
   staff_word: `w.filing_basis = 'staff'`,
   done: 'not w.is_open',
   all: 'true',

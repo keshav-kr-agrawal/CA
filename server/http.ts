@@ -122,14 +122,31 @@ export function route<B extends z.ZodType = z.ZodUndefined, Q extends z.ZodType 
   });
 }
 
+/**
+ * Slows password guessing. Every try counts before the password is looked at, whether or not the account exists, so the answer gives
+ * nothing away and tries sent together gain nothing. Eight in 15 minutes from one place and fifty from everywhere: a stranger who
+ * keeps guessing locks out themselves, not the person whose address it is. Returns what to call when the password was right.
+ */
+export function guessing() {
+  const here = limiter(8, 15 * 60_000, 'Too many attempts. Try again in 15 minutes.');
+  const anywhere = limiter(50, 15 * 60_000, 'Too many attempts. Try again in 15 minutes.');
+  return (email: string, ip: string) => {
+    const who = email.trim().toLowerCase();
+    here(`${ip} ${who}`);
+    anywhere(who);
+    return () => { here.clear(`${ip} ${who}`); anywhere.clear(who); };
+  };
+}
+
 /** Small fixed-window limiter. Per process, which is enough to slow guessing down. */
-export function limiter(max: number, windowMs: number) {
+export function limiter(max: number, windowMs: number, say = 'Too many attempts. Wait a minute and try again.') {
   const hits = new Map<string, { n: number; until: number }>();
-  return (key: string) => {
+  const hit = (key: string) => {
     const now = Date.now();
     if (hits.size > 10_000) for (const [k, v] of hits) if (v.until < now) hits.delete(k);
     const h = hits.get(key);
     if (!h || h.until < now) hits.set(key, { n: 1, until: now + windowMs });
-    else if (++h.n > max) throw new AppError(429, 'Too many attempts. Wait a minute and try again.');
+    else if (++h.n > max) throw new AppError(429, say);
   };
+  return Object.assign(hit, { clear: (key: string) => void hits.delete(key) });
 }

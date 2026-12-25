@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { intakeDetails } from '../domain/clients.ts';
 import { found } from '../errors.ts';
-import { route } from '../http.ts';
+import { can, route } from '../http.ts';
 import { rupees } from './billing.ts';
 
 /** Printable pages. Everything interpolated goes through the h`` tag, which escapes it. */
@@ -46,14 +46,14 @@ export function printRoutes(app: FastifyInstance): void {
       ${firm.settings.bank_details ? h`<h2>Payment</h2><p>${lines(firm.settings.bank_details)}</p>` : ''}<p class="note">Reverse charge: no. SAC 9982 covers legal and accounting services; use the 6-digit code if your turnover requires it.</p><div class="sig"><span></span><div>For ${firm.legal_name}</div></div>`);
   });
 
-  route(app, 'GET', '/print/proposal/:id', { can: 'add_clients' }, async ({ t, params, reply }) => {
+  route(app, 'GET', '/print/proposal/:id', { can: 'add_clients' }, async ({ t, params, reply, user }) => {
     const i = found(await t.one('select i.*, p.name partner from intakes i join users p on p.id = i.partner_id where i.id=$1', [params.id]), 'Enquiry not found');
     const d = intakeDetails.parse(i.details);
     const firm = (await t.one('select * from firms'))!;
     const today = await t.today();
     return () => page(reply, `Proposal for ${i.name}`, firm, h`<h1>Proposal for ${i.name}</h1><p>${longDate(today)}</p><p>Thank you for speaking with us. This is what we discussed and what it would cost.</p>
       <h2>Work included</h2><table>${d.entities.map((e) => h`<tr><td><strong>${e.legal_name}</strong></td><td>${e.services.map((s, n) => h`${n ? new Html('<br>') : ''}${SERVICE[s]}`)}</td></tr>`)}</table>${d.scope_note ? h`<p>${lines(d.scope_note)}</p>` : ''}
-      <h2>Fee</h2><p>${i.quoted_fee_paise !== null ? h`<strong>Rs ${rupees(i.quoted_fee_paise)}</strong> ${BASIS[i.fee_basis] ?? ''}${firm.gstin ? ', plus GST' : ''}.` : 'To be agreed.'}</p><p>Work outside this list, such as replying to a notice or a new registration, is quoted separately before we start.</p>
+      <h2>Fee</h2><p>${!can(user, 'fees') ? 'To be added by someone who may see fees.' : i.quoted_fee_paise !== null ? h`<strong>Rs ${rupees(i.quoted_fee_paise)}</strong> ${BASIS[i.fee_basis] ?? ''}${firm.gstin ? ', plus GST' : ''}.` : 'To be agreed.'}</p><p>Work outside this list, such as replying to a notice or a new registration, is quoted separately before we start.</p>
       ${d.documents_promised ? h`<h2>What we need from you to begin</h2><p>${lines(d.documents_promised)}</p>` : ''}<div class="sig"><span></span><div>${i.partner}<br>${firm.legal_name}</div></div>`);
   });
 

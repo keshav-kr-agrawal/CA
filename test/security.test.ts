@@ -13,7 +13,7 @@ before(async () => {
 after(close);
 
 test('tenant isolation: with no filter at all, no table returns or accepts another firm\'s rows', async () => {
-  const tables = (await owner.query(`select table_name t from information_schema.columns where table_schema='public' and column_name='firm_id' and table_name not in ('work_items','document_requests') order by 1`)).rows.map((r) => r.t as string);
+  const tables = (await owner.query(`select table_name t from information_schema.columns where table_schema='public' and column_name='firm_id' and table_name not in ('work_items','document_requests','firm_requests','operator_log') order by 1`)).rows.map((r) => r.t as string);
   assert.ok(tables.length > 35);
   await tx({ firmId: A.firmId, userId: A.ids.principal }, async (t) => {
     for (const x of tables) assert.equal((await t.one(`select count(*)::int n from ${x} where firm_id <> $1`, [A.firmId]))!.n, 0, x);

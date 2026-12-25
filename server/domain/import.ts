@@ -1,54 +1,25 @@
 import { randomUUID } from 'node:crypto';
-import { readSheet } from 'read-excel-file/node';
+import { z } from 'zod';
 import type { Tx } from '../db.ts';
 import { AppError, fail } from '../errors.ts';
 import { syncObligations, type SyncResult } from '../engine/sync.ts';
 import { addContact, addEntity, addGroup, ENTITY_TYPES, entityInput, type EntityInput } from './clients.ts';
+import { readFileApart } from '../reading.ts';
 import { isPan, parseGstin, STATE_NAMES } from './identifiers.ts';
 
-export const FIELDS = ['group', 'name', 'type', 'pan', 'gstin', 'tan', 'cin', 'state', 'scheme', 'partner', 'manager', 'contact', 'phone', 'email'] as const;
+export const FIELDS = ['group', 'name', 'type', 'pan', 'gstin', 'tan', 'cin', 'state', 'scheme', 'partner', 'manager', 'contact', 'phone', 'email', 'fee_basis', 'fee'] as const;
 export type Field = (typeof FIELDS)[number];
 /** One file can hold a whole firm. Anything over SMALL rows is saved in the background, a batch of clients at a time. */
-export const MAX_ROWS = 200_000;
 export const SMALL = 1500;
 export type Mapping = Partial<Record<Field, number>>;
 
-/** Reads the first sheet of an .xlsx, or a .csv, into rows of trimmed strings. */
-export async function readRows(bytes: Buffer, filename: string): Promise<string[][]> {
-  const cell = (v: unknown) => (v === null || v === undefined ? '' : v instanceof Date ? v.toISOString().slice(0, 10) : String(v).trim());
-  let rows: string[][];
-  if (/\.xlsx$/i.test(filename)) {
-    try {
-      rows = ((await readSheet(bytes)) as unknown[][]).map((r) => r.map(cell));
-    } catch {
-      throw new AppError(422, 'This Excel file could not be read. Save it again as .xlsx or CSV and retry.');
-    }
-  } else if (/\.csv$/i.test(filename)) rows = parseCsv(bytes.toString('utf8').replace(/^\ufeff/, ''));
-  else return fail(415, 'Upload an .xlsx or .csv file');
-  if (rows.length > MAX_ROWS + 1) fail(422, `Import up to ${MAX_ROWS.toLocaleString('en-IN')} rows at a time`);
-  return rows;
-}
-
-export function parseCsv(s: string): string[][] {
-  const rows: string[][] = [[]];
-  let cur = '';
-  let quoted = false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i]!;
-    if (quoted) {
-      if (c === '"' && s[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') quoted = false; else cur += c;
-    } else if (c === '"' && !cur) quoted = true;
-    else if (c === ',') { rows.at(-1)!.push(cur.trim()); cur = ''; }
-    else if (c === '\n') { rows.at(-1)!.push(cur.trim()); rows.push([]); cur = ''; }
-    else if (c !== '\r') cur += c;
-  }
-  if (cur || rows.at(-1)!.length) rows.at(-1)!.push(cur.trim());
-  if (!rows.at(-1)!.length) rows.pop();
-  return rows;
-}
+/** Reads the file in a process of its own, because the person uploading it may not know what is in it. */
+export const readRows = async (bytes: Buffer, filename: string, wait = false): Promise<string[][]> =>
+  (await readFileApart<string[][]>('sheet', bytes, filename, wait)) ?? fail(422, 'This file is too large or too complicated to read. Save just the client list as CSV and retry.');
 
 const HINTS: Record<Field, RegExp> = {
   group: /group|family/i, name: /^(client|party|assessee|entity|legal|company|firm)?\s*name|^client$|^party$|assessee/i, type: /type|constitution|status of/i, pan: /^pan\b|pan no/i, gstin: /gst(in)?\b|gst no/i,
+  fee_basis: /fee (basis|period|type)|billed|billing/i, fee: /\bfees?\b|retainer/i,
   tan: /^tan\b|tan no/i, cin: /cin|llpin/i, state: /state/i, scheme: /scheme|qrmp|frequency|filing type/i, partner: /partner/i, manager: /manager|incharge|in-charge|handled/i, contact: /contact (person|name)|person/i, phone: /phone|mobile|whatsapp|contact no/i, email: /e-?mail/i,
 };
 /** Trackers rarely start on row 1. The header is the first row where at least two headings are recognised. */
@@ -82,6 +53,11 @@ export function entityTypeOf(raw: string, pan: string | null, name: string): Ent
   return pan ? (({ P: 'individual', H: 'huf', F: 'partnership', C: 'private_limited', T: 'trust', A: 'aop' }) as Record<string, EntityInput['entity_type']>)[pan[3]!] ?? null : null;
 }
 
+const isEmail = (s: string) => s.length <= 254 && z.email().safeParse(s).success;
+/** "Rs. 12,000/-" is 12000. Null when it is not an amount. */
+export const feeOf = (s: string): number | null => { const n = Number(s.replace(/^\s*(rs\.?|inr|₹)/i, '').replace(/\/-\s*$/, '').replace(/[,\s]/g, '') || NaN); return n > 0 && n < 1e9 ? n : null; };
+const basisOf = (s: string): string => (/month/i.test(s) ? 'monthly' : /quarter/i.test(s) ? 'quarterly' : /filing|return/i.test(s) ? 'per_filing' : /one|once/i.test(s) ? 'one_time' : 'annual');
+
 export interface ImportOptions {
   mapping: Mapping;
   header: number;
@@ -91,6 +67,8 @@ export interface ImportOptions {
   track_from: string;
   letters_on_record: boolean;
   authorisations_on_record: boolean;
+  /** The person importing may record fees. Without it a fee column is left out. */
+  fees?: boolean;
 }
 export interface ImportRow { row: number; name: string; ok: boolean; note: string }
 export interface ImportResult { clients: number; entities: number; rows: ImportRow[]; sync?: SyncResult }
@@ -132,6 +110,7 @@ export function draftImport(rows: string[][], o: ImportOptions): { groups: Group
     const cin = at(r, 'cin').toUpperCase().replace(/\s/g, '');
     const cinOk = /^([LUF]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}|[A-Z]{3}-\d{4})$/.test(cin);
     if (cin && !cinOk) notes.push(`CIN "${cin}" is not valid and was left out`);
+    if (o.fees && at(r, 'fee') && !feeOf(at(r, 'fee'))) notes.push(`Fee "${at(r, 'fee')}" is not an amount and was left out`);
     const company = ['private_limited', 'public_limited', 'opc'].includes(type);
     const groupName = at(r, 'group') || name;
     const g = groups.get(groupName.toLowerCase()) ?? { name: groupName, first: r, entities: new Map<string, Draft>() };
@@ -198,7 +177,9 @@ export async function saveImport(t: Tx, groups: Group[], o: ImportOptions, impor
         const phone = at(g.first, 'phone').replace(/[^\d+]/g, '');
         const email = at(g.first, 'email');
         // Consent is not assumed from a spreadsheet; the contact is stored but cannot be messaged until it is recorded.
-        if (phone || email) await addContact(t, groupId, { name: at(g.first, 'contact') || g.name.slice(0, 120), role: null, phone: phone.slice(0, 20) || null, whatsapp: /^\+?\d{10,14}$/.test(phone) ? phone : null, email: /^\S+@\S+\.\S+$/.test(email) ? email : null, primary_for: ['documents', 'approvals', 'payments'], preferred_channel: 'whatsapp', consent_email: false, consent_whatsapp: false }, by.name, today);
+        if (phone || email) await addContact(t, groupId, { name: at(g.first, 'contact') || g.name.slice(0, 120), role: null, phone: phone.slice(0, 20) || null, whatsapp: /^\+?\d{10,14}$/.test(phone) ? phone : null, email: isEmail(email) ? email : null, primary_for: ['documents', 'approvals', 'payments'], preferred_channel: 'whatsapp', consent_email: false, consent_whatsapp: false }, by.name, today);
+        const fee = o.fees ? feeOf(at(g.first, 'fee')) : null;
+        if (fee) await t.insert('fee_arrangements', { id: randomUUID(), client_group_id: groupId, description: 'Professional fees', basis: basisOf(at(g.first, 'fee_basis')), amount_paise: Math.round(fee * 100), starts_on: today });
         created.push(...ids);
         clients++;
       }

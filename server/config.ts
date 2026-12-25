@@ -18,8 +18,8 @@ export const config = {
   baseUrl: need('BASE_URL', 'http://localhost:8080').replace(/\/$/, ''),
   /** Connects as ca_app: no ownership, no BYPASSRLS. */
   databaseUrl: need('DATABASE_URL', 'postgres://ca_app:ca_app@localhost/ca'),
-  /** Used only by migrate.ts and create-firm.ts. */
-  ownerDatabaseUrl: need('OWNER_DATABASE_URL', 'postgres://ca_owner:ca_owner@localhost/ca'),
+  /** Used only by the commands run by hand (migrate, create-firm, firms, create-operator). The running app is not given it. */
+  get ownerDatabaseUrl() { return need('OWNER_DATABASE_URL', 'postgres://ca_owner:ca_owner@localhost/ca'); },
   /** 32 bytes, hex. Wraps each firm's data key. Losing it loses every stored file. */
   masterKey: Buffer.from(need('MASTER_KEY', '00'.repeat(32)), 'hex'),
   dataDir: resolve(env.DATA_DIR ?? 'data'),
@@ -28,7 +28,10 @@ export const config = {
   /** Domain whose mail is piped to POST /api/inbound/email. */
   inboundDomain: env.INBOUND_DOMAIN ?? '',
   inboundSecret: env.INBOUND_SECRET ?? '',
-  trustProxy: env.TRUST_PROXY === 'true',
+  /** Shows "Register your firm" on the sign-in page. Requests wait for an operator either way. */
+  signup: env.SIGNUP !== 'off',
+  /** How many web servers of our own stand in front. Only the address the nearest one saw is believed; whatever the caller wrote is not. */
+  proxies: env.TRUST_PROXY === 'true' ? 1 : Number(env.TRUST_PROXY) || 0,
   hostingRegion: env.HOSTING_REGION ?? 'not stated',
   maxFileBytes: 60 * 1024 * 1024,
 };

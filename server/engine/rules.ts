@@ -24,6 +24,8 @@ export const ruleDefinition = z.strictObject({
   /** Applies only when the due date falls in the year stored under this profile field. */
   due_year_field: z.string().optional(),
   lead_days: z.number().int().min(0).max(180).optional(),
+  /** Only for clients ticked for this work by name (profile.own), whatever else they are engaged for. */
+  chosen: z.boolean().optional(),
   /** Move the statutory date to the next working day when it falls on a holiday. Off unless the law says so. */
   shift_if_holiday: z.boolean().optional(),
 });
@@ -148,6 +150,7 @@ export function computeDues(input: {
         const rule = versionFor(versions, period.start);
         if (!rule || !rule.active || rule.definition.frequency !== freq) continue;
         const def = rule.definition;
+        if (def.chosen && !entity.profile.own?.includes(code)) continue;
         if (def.only_months && !def.only_months.includes(Number(period.end.slice(5, 7)))) continue;
         if (entity.incorporated_on && entity.incorporated_on > period.end) continue;
         const targets = def.per ? input.registrations.filter((r) => r.type === def.per) : [null];

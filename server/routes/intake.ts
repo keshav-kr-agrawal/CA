@@ -5,7 +5,7 @@ import { found, fail } from '../errors.ts';
 import { addContact, addEntity, addGroup, checkEntity, intakeDetails } from '../domain/clients.ts';
 import { isPan, parseGstin } from '../domain/identifiers.ts';
 import { syncObligations } from '../engine/sync.ts';
-import { blank, dayString, route, text, uuid } from '../http.ts';
+import { blank, can, dayString, route, text, uuid, type User } from '../http.ts';
 
 const intakeInput = z.object({
   name: text(160),
@@ -17,20 +17,22 @@ const intakeInput = z.object({
 });
 
 export function intakeRoutes(app: FastifyInstance): void {
-  route(app, 'GET', '/api/intakes', { can: 'add_clients' }, ({ t }) =>
-    t.q(`select i.*, p.name partner, r.name referred_by from intakes i join users p on p.id = i.partner_id left join client_groups r on r.id = i.referred_by_group_id order by i.stage_changed_at desc limit 500`));
+  /** What was quoted is a fee like any other. */
+  const noFee = (user: User, b: any) => { if (!can(user, 'fees')) { delete b.quoted_fee_paise; delete b.fee_basis; } return b; };
+  route(app, 'GET', '/api/intakes', { can: 'add_clients' }, async ({ t, user }) =>
+    (await t.q(`select i.*, p.name partner, r.name referred_by from intakes i join users p on p.id = i.partner_id left join client_groups r on r.id = i.referred_by_group_id order by i.stage_changed_at desc limit 500`)).map((i) => noFee(user, i)));
 
   route(app, 'POST', '/api/intakes', { can: 'add_clients', body: intakeInput }, async ({ t, body, user }) => {
     body.details.entities.forEach(checkEntity);
     const id = randomUUID();
-    await t.insert('intakes', { id, ...body, created_by: user.id });
+    await t.insert('intakes', { id, ...noFee(user, body), created_by: user.id });
     return { id };
   });
-  route(app, 'PATCH', '/api/intakes/:id', { can: 'add_clients', body: intakeInput.partial() }, async ({ t, params, body }) => {
+  route(app, 'PATCH', '/api/intakes/:id', { can: 'add_clients', body: intakeInput.partial() }, async ({ t, params, body, user }) => {
     const i = found(await t.one('select * from intakes where id=$1 for update', [params.id]), 'Enquiry not found');
     if (i.stage === 'won') fail(409, 'This is already a client. Edit the client instead.');
     body.details?.entities.forEach(checkEntity);
-    await t.update('intakes', i.id, body);
+    await t.update('intakes', i.id, noFee(user, body));
   });
   route(app, 'POST', '/api/intakes/:id/stage', { can: 'add_clients', body: z.object({ stage: z.enum(['enquiry', 'proposal_sent', 'lost']), lost_reason: blank(text(300)) }) }, async ({ t, params, body }) => {
     const i = found(await t.one('select * from intakes where id=$1 for update', [params.id]), 'Enquiry not found');

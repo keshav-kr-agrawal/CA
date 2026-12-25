@@ -14,6 +14,8 @@ const upper = (re: RegExp, message: string) => z.preprocess((v) => (typeof v ===
 export const profileInput = z.strictObject({
   ...(Object.fromEntries(FLAGS.map((f) => [f, z.boolean().optional()])) as Record<(typeof FLAGS)[number], z.ZodOptional<z.ZodBoolean>>),
   dir3_due_year: z.number().int().min(2020).max(2100).nullish(),
+  /** Codes of the firm's own recurring work this client was picked for. */
+  own: z.array(z.string().max(40)).max(50).optional(),
   agm_dates: z.record(z.string().regex(/^\d{4}-\d{2}$/), dayString).optional(),
 });
 

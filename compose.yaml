@@ -1,4 +1,15 @@
 # One server, one firm or several. Copy .env.example to .env and fill it in first. See docs/operations.md.
+x-app: &app
+  BASE_URL: "https://${DOMAIN:?}"
+  DATABASE_URL: "postgres://ca_app:${APP_PASSWORD}@db/ca"
+  MASTER_KEY: "${MASTER_KEY:?}"
+  HOSTING_REGION: "${HOSTING_REGION:?}"
+  SMTP_URL: "${SMTP_URL:-}"
+  MAIL_FROM: "${MAIL_FROM:-}"
+  INBOUND_DOMAIN: "${INBOUND_DOMAIN:-}"
+  INBOUND_SECRET: "${INBOUND_SECRET:-}"
+  TRUST_PROXY: "true"
+  SIGNUP: "${SIGNUP:-on}"
 services:
   db:
     image: postgres:16
@@ -10,17 +21,10 @@ services:
     build: .
     image: ca-practice
     command: ["node", "server/migrate.ts"]
-    environment: &app
-      BASE_URL: "https://${DOMAIN:?}"
-      DATABASE_URL: "postgres://ca_app:${APP_PASSWORD}@db/ca"
+    # Only the commands run by hand get the owner's sign-in. The app that faces the internet never holds it.
+    environment:
+      <<: *app
       OWNER_DATABASE_URL: "postgres://ca_owner:${OWNER_PASSWORD}@db/ca"
-      MASTER_KEY: "${MASTER_KEY:?}"
-      HOSTING_REGION: "${HOSTING_REGION:?}"
-      SMTP_URL: "${SMTP_URL:-}"
-      MAIL_FROM: "${MAIL_FROM:-}"
-      INBOUND_DOMAIN: "${INBOUND_DOMAIN:-}"
-      INBOUND_SECRET: "${INBOUND_SECRET:-}"
-      TRUST_PROXY: "true"
     depends_on: { db: { condition: service_healthy } }
   app:
     image: ca-practice
@@ -31,9 +35,9 @@ services:
   web:
     image: caddy:2
     restart: unless-stopped
-    command: ["caddy", "reverse-proxy", "--from", "${DOMAIN}", "--to", "app:8080"]
+    environment: { DOMAIN: "${DOMAIN}" }
     ports: [ "80:80", "443:443" ]
-    volumes: [ "caddy:/data" ]
+    volumes: [ "caddy:/data", "./Caddyfile:/etc/caddy/Caddyfile:ro" ]
     depends_on: [ app ]
   # docker compose run --rm backup            writes one encrypted backup into ./backups
   # docker compose run --rm backup sh /scripts/restore.sh /backups/<file>

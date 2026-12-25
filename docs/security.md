@@ -10,14 +10,18 @@ Written so a firm can show it to a client who asks "where is our data?". Check t
 - A CA sees only the clients given to them. Seeing other CAs' clients is off by default.
 - An assistant sees a client only while they have open work for it. Reassigning the work ends that access at once.
 - Only admins decide who may do what. Ten permissions, such as seeing fees or assigning work, can be switched on or off for one person. A change takes effect on their next click.
-- An admin can also give or block access to one client for one person, with an end date.
+- An admin can also give or block access to one client for one person, with an end date. Nobody else can give themselves a client.
 - A client sees only an upload page with their own list of missing documents. Clients have no login.
 - The database enforces who sees which client and who may change permissions, so a mistake in a screen cannot get round it. The other permissions are checked by the server on every request. Automated tests cover it, including between firms.
 
 **How it is protected.**
 - Documents are encrypted with AES-256-GCM, using a separate key for each firm.
 - Everyone signs in with a password and an authenticator app. Shared computers sign out after 30 minutes idle and 10 hours at most. People can see and end their own sessions.
-- A firm can be suspended by whoever runs the server. Everyone is signed out and client links stop at once.
+- Eight wrong authenticator codes lock the account for 15 minutes, and guessing a password is stopped after eight tries from one place. Codes sent all at once count the same.
+- Files people upload are read by a separate process with no secrets and a cap on time and memory. A file built to freeze the server is dropped and nobody else notices.
+- One upload link can send at most 2 GB a day, and all links of a firm together 20 GB.
+- The app that faces the internet does not hold the database owner's password.
+- **Operators**, who run the platform, sign in at a separate address with their own account and authenticator. They see each firm's name, first administrator, number of people and clients, and when it was last used. They cannot see a client, a document or a message, and cannot sign in to a firm. They can approve, suspend and resume firms, and each such act is logged.
 - Removing a person ends their sessions immediately; their documents stay with the firm.
 - Client upload links can only be used to send files, not to read them, and can be withdrawn.
 - Reminders name the documents needed, such as "Sales register, Nov 2026". They never carry a PAN or the documents themselves.
@@ -30,10 +34,12 @@ Written so a firm can show it to a client who asks "where is our data?". Check t
 ## Limits you should know
 
 - **Names, PANs, figures and extracted document text are stored readable in the database.** They rely on the server's disk encryption, so the disk must be encrypted.
-- **Whoever runs the server can technically reach everything on it.** There is no vendor support login and no approval flow for one. Any such access has to be covered by contract and by the server's own logs.
+- **Whoever runs the server can technically reach everything on it.** The operator page does not give that access, but the server and its database do. There is no approval flow for it, so it has to be covered by contract and by the server's own logs.
 - The audit log shows tampering; it cannot stop someone with full database control from destroying it. Keep backups elsewhere.
 - Uploaded files are checked for type, not scanned for viruses.
-- No independent security test has been done. Arrange one before real client data goes in.
+- An automated adversarial review was run during development. Everything it proved was fixed and has a test, in `test/hardening.test.ts`. **No independent security test by people has been done. Arrange one before real client data goes in.**
+- An administrator adding a person learns that an email address cannot be used, though not why. Each refusal is logged and there are at most ten a day.
+- Limits on password guessing are kept in memory, so they start again when the app restarts.
 
 ## Sub-processors
 

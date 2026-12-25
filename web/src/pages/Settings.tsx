@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { call, refresh, send, useData } from '../api.ts';
-import { day, STATES, time, words } from '../format.ts';
+import { day, SERVICE, STATES, time, words } from '../format.ts';
 import { ActionButton, Button, Check, ClientPick, copy, count, Dialog, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Text, useCan, useMe } from '../ui.tsx';
 
 const ROLES: Record<string, [string, string]> = { principal: ['Admin', 'Full access to every client and every setting. A firm can have as many as it needs.'], partner: ['CA / Partner', 'Sees only their own clients, with fees and sign-offs.'], manager: ['Manager', 'Sees only the clients they run. Assigns and reviews. No fees.'], article: ['Article assistant', 'Sees only the work assigned to them.'], admin: ['Front desk', 'Sees all clients for documents, billing and DSC.'] };
@@ -58,7 +58,7 @@ function Messages() {
   if (!r.data || !t.data) return <Loading of={r.data ? t : r} />;
   const c = r.data.firm.settings.chase ?? {};
   return <div style={{ maxWidth: '46rem' }}><Section title="Automatic reminders"><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { settings: { chase: { enabled: v.enabled, every_days: v.every_days, max_reminders: v.max_reminders } } })}><Check name="enabled" label="Remind clients about missing documents by itself" hint="Starts only after someone has asked once. WhatsApp reminders wait in the outbox for one tap." defaultChecked={!!c.enabled} /><div className="cols"><Input label="Every (days)" name="every_days" type="number" min={1} max={60} defaultValue={c.every_days ?? 4} required /><Input label="At most (times)" name="max_reminders" type="number" min={1} max={30} defaultValue={c.max_reminders ?? 5} required /></div></Form></Section>
-    <Section title="Wording"><p className="note">Words in braces are filled in. Keep PAN, bank details and tax figures out: these show on lock screens.</p><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { settings: { templates: v } })}>{[['chase', 'Documents needed'], ['filed', 'Return filed'], ['fee', 'Fee due'], ['notice', 'Notice received']].map(([k, l]) => <Text key={k} label={l!} name={k!} defaultValue={t.data[k!]} rows={7} required />)}</Form></Section></div>;
+    <Section title="Wording"><p className="note">Words in braces are filled in. Keep PAN, bank details and tax figures out: these show on lock screens.</p><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { settings: { templates: v } })}>{[['chase', 'Documents needed'], ['filed', 'Return filed'], ['invoice', 'Invoice raised'], ['fee', 'Fee due'], ['notice', 'Notice received']].map(([k, l]) => <Text key={k} label={l!} name={k!} defaultValue={t.data[k!]} rows={7} required />)}</Form></Section></div>;
 }
 
 function Data() {
@@ -87,7 +87,27 @@ function Audit() {
 function Types() {
   const r = useData('/api/templates');
   if (!r.data) return <Loading of={r} />;
-  return <><p className="note">The checklist and estimate that new work of each type starts with. Changes do not touch work already open.</p><div className="scroll"><table className="stack"><thead><tr><th>Type</th><th>Documents asked for</th><th className="n">Estimate</th><th></th></tr></thead><tbody>{r.data.map((t: any) => <tr key={t.id}><td><b>{t.title}</b><div className="small muted">{[t.requires_signer && 'partner signs', t.requires_udin && 'UDIN', t.needs_verification && 'needs verification'].filter(Boolean).join(', ')}</div></td><td className="small">{t.checklist.map((c: any) => c.label + (c.required ? '' : ' (optional)')).join(', ') || 'None'}</td><td className="n">{t.estimate_minutes} min</td><td><Popup label="Edit" title={t.title}>{(close) => <Form after={close} done="Saved" onSave={(v) => send('PATCH', `/api/templates/${t.id}`, { estimate_minutes: v.estimate_minutes, requires_signer: v.requires_signer, checklist: v.list.split('\n').map((l: string) => l.trim()).filter(Boolean).map((l: string) => ({ label: l.replace(/\s*\(optional\)$/i, ''), required: !/\(optional\)$/i.test(l) })) })}><Text label="Documents, one per line" name="list" rows={7} defaultValue={t.checklist.map((c: any) => c.label + (c.required ? '' : ' (optional)')).join('\n')} hint="End a line with (optional) if review can go ahead without it" /><Input label="Usual time (minutes)" name="estimate_minutes" type="number" min={0} defaultValue={t.estimate_minutes} required /><Check name="requires_signer" label="A partner signs off after review" defaultChecked={t.requires_signer} /></Form>}</Popup></td></tr>)}</tbody></table></div></>;
+  return <><div className="between"><p className="note">The checklist and estimate that new work of each type starts with. Changes do not touch work already open.</p><NewType /></div><div className="scroll"><table className="stack"><thead><tr><th>Type</th><th>Documents asked for</th><th className="n">Estimate</th><th></th></tr></thead><tbody>{r.data.map((t: any) => <tr key={t.id}><td><b>{t.title}</b><div className="small muted">{[t.requires_signer && 'partner signs', t.requires_udin && 'UDIN', t.needs_verification && 'needs verification'].filter(Boolean).join(', ')}</div></td><td className="small">{t.checklist.map((c: any) => c.label + (c.required ? '' : ' (optional)')).join(', ') || 'None'}</td><td className="n">{t.estimate_minutes} min</td><td><Popup label="Edit" title={t.title}>{(close) => <Form after={close} done="Saved" onSave={(v) => send('PATCH', `/api/templates/${t.id}`, { estimate_minutes: v.estimate_minutes, requires_signer: v.requires_signer, checklist: v.list.split('\n').map((l: string) => l.trim()).filter(Boolean).map((l: string) => ({ label: l.replace(/\s*\(optional\)$/i, ''), required: !/\(optional\)$/i.test(l) })) })}><Text label="Documents, one per line" name="list" rows={7} defaultValue={t.checklist.map((c: any) => c.label + (c.required ? '' : ' (optional)')).join('\n')} hint="End a line with (optional) if review can go ahead without it" /><Input label="Usual time (minutes)" name="estimate_minutes" type="number" min={0} defaultValue={t.estimate_minutes} required /><Check name="requires_signer" label="A partner signs off after review" defaultChecked={t.requires_signer} /></Form>}</Popup></td></tr>)}</tbody></table></div></>;
+}
+
+const listOf = (s: string) => s.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => ({ label: l.replace(/\s*\(optional\)$/i, ''), required: !/\(optional\)$/i.test(l) }));
+/** A type of work the firm makes up: on request, or repeating for a set of clients. */
+function NewType() {
+  const { today } = useMe();
+  const can = useCan();
+  const [repeat, setRepeat] = useState('');
+  const [who, setWho] = useState('chosen');
+  return <Popup label="Add a type of work" title="Add a type of work" kind="main" wide>{(close) => <Form submit="Add" after={close} done={(r) => (r.job ? 'Added. The calendar is being filled in now.' : who === 'chosen' && repeat ? 'Added. Now tick it for each client, under Edit on their entity.' : 'Added')} onSave={async (v) => {
+    const r = await send('POST', '/api/templates', { title: v.title, checklist: listOf(v.list), estimate_minutes: v.estimate_minutes, requires_signer: v.requires_signer, ...(repeat ? { repeat: { frequency: repeat, due: { months: v.months, day: v.day }, service: v.service ?? 'advisory', chosen: who === 'chosen', effective_from: v.effective_from } } : {}) });
+    dispatchEvent(new Event('job-started'));
+    dispatchEvent(new Event('me-changed'));
+    return r;
+  }}>
+    <Input label="Name" name="title" required placeholder="Monthly bookkeeping" /><Text label="Documents to ask for, one per line" name="list" rows={4} hint="End a line with (optional) if review can go ahead without it" />
+    <div className="cols"><Input label="Usual time (minutes)" name="estimate_minutes" type="number" min={0} defaultValue={60} required /><Select label="How often" value={repeat} onChange={(e) => setRepeat(e.target.value)} options={{ '': 'When someone asks for it', ...(can.admin ? { monthly: 'Every month', quarterly: 'Every quarter', half_yearly: 'Every half year', annual: 'Every year' } : {}) }} /></div>
+    {repeat && <><div className="cols"><Input label="Due: months after the period ends" name="months" type="number" min={0} max={24} defaultValue={1} required /><Input label="Due: day of the month" name="day" type="number" min={1} max={31} defaultValue={10} required hint="31 means the last day" /><Input label="For periods starting on or after" name="effective_from" type="date" defaultValue={`${today.slice(0, 7)}-01`} required /></div>
+      <div className="cols"><Select label="For which clients" value={who} onChange={(e) => setWho(e.target.value)} options={{ chosen: 'Only the clients I tick', all: 'Every client with a service' }} />{who === 'all' && <Select label="Service" name="service" options={SERVICE} />}</div></>}
+    <Check name="requires_signer" label="A partner signs off after review" /></Form>}</Popup>;
 }
 
 function Mine() {

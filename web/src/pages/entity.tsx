@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useData, useDebounced } from '../api.ts';
 import { ENTITY, FLAG, SERVICE, STATES, TURNOVER } from '../format.ts';
-import { Button, Check, Field, Input, Select, type Values } from '../ui.tsx';
+import { Button, Check, Field, Input, Select, useMe, type Values } from '../ui.tsx';
 
 export interface Gst { identifier: string; scheme: string }
 export interface Draft { key: number; legal_name: string; entity_type: string; pan: string; tan: string; cin: string; state: string; turnover_band: string; profile: Record<string, any>; registrations: Gst[]; services: string[] }
@@ -45,7 +45,10 @@ export function EntityEditor({ d, set, remove }: { d: Draft; set: (d: Draft) => 
 }
 export function Facts({ profile, set }: { profile: Record<string, any>; set: (p: Record<string, any>) => void }) {
   const [more, show] = useState(!!profile.dir3_due_year);
+  const { own } = useMe();
+  const picked: string[] = profile.own ?? [];
   return <><Field label="Facts that decide which due dates apply"><span className="checks">{Object.entries(FLAG).map(([k, v]) => <Check key={k} name="" label={v} checked={!!profile[k]} onChange={(e) => set({ ...profile, [k]: e.target.checked || undefined })} />)}</span></Field>
+    {own.length > 0 && <Field label="Our own regular work for them"><span className="checks">{own.map((w) => <Check key={w.code} name="" label={w.name} checked={picked.includes(w.code)} onChange={(e) => set({ ...profile, own: e.target.checked ? [...picked, w.code] : picked.filter((x) => x !== w.code) })} />)}</span></Field>}
     {more ? <Input label="Year the director's KYC next falls due" name="" type="number" min={2026} max={2100} value={profile.dir3_due_year ?? ''} onChange={(e) => set({ ...profile, dir3_due_year: e.target.value ? Number(e.target.value) : undefined })} hint="Once in three years, by 30 June" /> : <button type="button" className="link small" onClick={() => show(true)}>This person is a company director</button>}</>;
 }
 export const contactFrom = (v: Values, p = '') => ({ name: v[`${p}name`], role: v[`${p}role`], phone: v[`${p}phone`], email: v[`${p}email`], whatsapp: v[`${p}whatsapp`], preferred_channel: v[`${p}preferred_channel`] ?? 'whatsapp', primary_for: v[`${p}primary_for`] ?? [], consent_email: v[`${p}consent_email`], consent_whatsapp: v[`${p}consent_whatsapp`] });

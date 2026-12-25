@@ -7,6 +7,7 @@ import { ZodError } from 'zod';
 import { authRoutes, loadSession } from './auth.ts';
 import { config } from './config.ts';
 import { AppError } from './errors.ts';
+import { platformRoutes } from './platform.ts';
 import { adminRoutes } from './routes/admin.ts';
 import { billingRoutes } from './routes/billing.ts';
 import { calendarRoutes } from './routes/calendar.ts';
@@ -29,7 +30,7 @@ const PG_MESSAGES: Record<string, [number, string]> = {
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
-    trustProxy: config.trustProxy,
+    trustProxy: (_address, hop) => hop < config.proxies,
     bodyLimit: 1024 * 1024,
     // URLs can carry link tokens and search terms, so request logging is off; errors are logged below without request data.
     logger: false,
@@ -42,7 +43,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (!['GET', 'HEAD'].includes(req.method) && req.headers['x-ca'] !== '1' && !req.url.startsWith('/api/inbound/')) throw new AppError(403, 'Missing request header');
     if (req.url.startsWith('/api/') || req.url.startsWith('/print/')) {
       reply.header('cache-control', 'no-store');
-      await loadSession(req);
+      if (!req.url.startsWith('/api/platform/')) await loadSession(req);
     } else reply.header('content-security-policy', "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   });
 
@@ -72,6 +73,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   authRoutes(app);
+  platformRoutes(app);
   workRoutes(app);
   clientRoutes(app);
   intakeRoutes(app);
@@ -80,7 +82,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   messageRoutes(app);
   billingRoutes(app);
   registerRoutes(app);
-  importRoutes(app);
+  app.register(importRoutes);
   adminRoutes(app);
   printRoutes(app);
 

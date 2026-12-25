@@ -3,6 +3,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import PostalMime from 'postal-mime';
 import { z } from 'zod';
 import { config } from '../config.ts';
+import { sha256 } from '../crypto.ts';
 import { preAuth, tx } from '../db.ts';
 import { addDocument } from '../domain/documents.ts';
 import { canEmail, chase, DEFAULT_TEMPLATES, fill, inboundAddress, queue, recipient, template } from '../domain/messages.ts';
@@ -55,6 +56,7 @@ export function messageRoutes(app: FastifyInstance): void {
     can: 'message_clients', body: z.object({ channel: z.enum(['email', 'whatsapp', 'phone']), direction: z.enum(['in', 'out']).default('out'), contact_id: blank(uuid), task_id: blank(uuid), subject: blank(text(200)), body: text(5000) }),
   }, async ({ t, params, body, user }) => {
     const c = body.contact_id ? found(await t.one('select * from contacts where id=$1 and client_group_id=$2', [body.contact_id, params.id]), 'Contact not found') : null;
+    if (body.task_id) found(await t.one('select 1 from tasks where id=$1 and client_group_id=$2', [body.task_id, params.id]), 'Task not found');
     // A phone call, or a message that came in on someone's own phone, is recorded rather than sent.
     if (body.direction === 'in' || body.channel === 'phone') {
       await t.insert('messages', { id: randomUUID(), client_group_id: params.id, contact_id: c?.id, task_id: body.task_id, channel: body.channel, direction: body.direction, body: body.body, subject: body.subject, status: body.direction === 'in' ? 'received' : 'sent_by_hand', created_by: user.id, sent_at: new Date(), sent_by: user.id });
@@ -90,16 +92,23 @@ export function messageRoutes(app: FastifyInstance): void {
 
   /**
    * Inbound mail. Point a mail route (Postfix pipe, Cloudflare Email Worker, SES rule) at this with the raw message as the body and
-   *   x-ca-recipient: client-<id>@your-domain     x-ca-signature: hex HMAC-SHA256(INBOUND_SECRET, recipient + "\n" + body)
+   *   x-ca-recipient: client-<id>@your-domain     x-ca-digest: hex SHA-256 of the body
+   *   x-ca-signature: hex HMAC-SHA256(INBOUND_SECRET, recipient + "\n" + digest)
+   * The signature covers the digest, so a stranger is turned away before the message itself is taken in.
    */
+  app.register(async (app) => {
   app.addContentTypeParser('message/rfc822', { parseAs: 'buffer', bodyLimit: 40 * 1024 * 1024 }, (_r, b, done) => done(null, b));
-  app.post('/api/inbound/email', async (req) => {
+  app.addHook('onRequest', async (req) => {
     if (!config.inboundSecret) fail(404, 'Not found');
+    const h = (k: string) => String(req.headers[k] ?? '').toLowerCase();
+    const want = createHmac('sha256', config.inboundSecret).update(`${h('x-ca-recipient')}\n${h('x-ca-digest')}`).digest();
+    const got = Buffer.from(h('x-ca-signature'), 'hex');
+    if (got.length !== want.length || !timingSafeEqual(got, want)) fail(401, 'Bad signature');
+  });
+  app.post('/api/inbound/email', async (req) => {
     const raw = Buffer.isBuffer(req.body) ? req.body : fail(415, 'Send the raw message');
     const to = String(req.headers['x-ca-recipient'] ?? '').toLowerCase();
-    const want = createHmac('sha256', config.inboundSecret).update(`${to}\n`).update(raw).digest();
-    const got = Buffer.from(String(req.headers['x-ca-signature'] ?? ''), 'hex');
-    if (got.length !== want.length || !timingSafeEqual(got, want)) fail(401, 'Bad signature');
+    if (sha256(raw).toString('hex') !== String(req.headers['x-ca-digest']).toLowerCase()) fail(401, 'Bad signature');
     const hex = to.match(/^client-([0-9a-f]{32})@/)?.[1] ?? fail(422, 'Unknown recipient');
     const groupId = hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
     const mail = await PostalMime.parse(raw);
@@ -131,5 +140,6 @@ export function messageRoutes(app: FastifyInstance): void {
       }
     }
     return fail(422, 'Unknown recipient');
+  });
   });
 }

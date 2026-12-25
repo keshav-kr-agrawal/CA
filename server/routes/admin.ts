@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { Zip, ZipPassThrough } from 'fflate';
 import { PassThrough } from 'node:stream';
@@ -9,7 +9,7 @@ import { STATE_NAMES } from '../domain/identifiers.ts';
 import { fail, found } from '../errors.ts';
 import { blank, dayString, PERMISSIONS, PERMS, route, text, uuid, type Perm, type Role } from '../http.ts';
 import * as storage from '../storage.ts';
-import { tx } from '../db.ts';
+import { tx, type Tx } from '../db.ts';
 import { saveCheck } from '../jobs.ts';
 import { csv } from './billing.ts';
 
@@ -22,6 +22,23 @@ const userInput = z.object({
 });
 const OPEN = `status not in ('filed','verified','closed','cancelled')`;
 
+/**
+ * An email address signs in to one firm only. If it is taken elsewhere, the answer does not say so, the attempt is
+ * written in the log, and after ten in a day there are no more: this must not become a way to look people up.
+ */
+async function emailFree(t: Tx, reply: FastifyReply, email: string | undefined, save: () => Promise<unknown>) {
+  const tried = `select count(*)::int n from audit_log where action='email_refused' and created_at > now() - interval '1 day'`;
+  if (email && (await t.one(tried))!.n >= 10) fail(429, 'Too many email addresses were refused today. Try again tomorrow.');
+  await t.q('savepoint email');
+  try { await save(); return undefined; } catch (e: any) {
+    if (e.code !== '23505') throw e;
+    await t.q('rollback to savepoint email');
+    await t.event('email_refused', 'users', null, null, { email });
+    // Sent after the note above is saved.
+    return () => reply.code(409).send({ error: 'This email address cannot be used. Check the spelling, or use another one.' });
+  }
+}
+
 export function adminRoutes(app: FastifyInstance): void {
   route(app, 'GET', '/api/users', { roles: ADMIN }, ({ t }) =>
     t.q(`select id, name, email, phone, roles, overrides, icai_membership_no, designation, date_of_joining, status, left_on, weekly_capacity_minutes, hourly_rate_paise, mfa_enrolled, last_login_at, password_hash is not null as has_password,
@@ -29,19 +46,22 @@ export function adminRoutes(app: FastifyInstance): void {
            array(select p from unnest($1::text[]) p where user_can(u.id, p)) perms,
            (select count(*)::int from sessions s where s.user_id = u.id and s.revoked_at is null and s.expires_at > now()) sessions from users u order by status, name`, [PERMS]));
   route(app, 'GET', '/api/permissions', { roles: ADMIN }, async () => PERMISSIONS);
-  route(app, 'POST', '/api/users', { roles: ADMIN, body: userInput }, async ({ t, body }) => {
+  route(app, 'POST', '/api/users', { roles: ADMIN, body: userInput }, async ({ t, body, reply }) => {
     const id = randomUUID();
-    await t.insert('users', { id, ...body });
-    return { id, setup_link: await issueSetupLink(t, id) };
+    return (await emailFree(t, reply, body.email, () => t.insert('users', { id, ...body }))) ?? { id, setup_link: await issueSetupLink(t, id) };
   });
-  route(app, 'PATCH', '/api/users/:id', { roles: ADMIN, body: userInput.partial() }, async ({ t, params, body, user }) => {
+  route(app, 'PATCH', '/api/users/:id', { roles: ADMIN, body: userInput.partial() }, async ({ t, params, body, user, reply }) => {
     if (params.id === user.id && body.roles && !body.roles.includes('principal')) fail(409, 'You cannot remove your own administrator role');
     if (params.id === user.id) delete body.overrides;
-    if (!(await t.update('users', params.id!, body))) fail(404, 'User not found');
+    let n = 0;
+    const taken = await emailFree(t, reply, body.email, async () => { n = await t.update('users', params.id!, body); });
+    if (!taken && !n) fail(404, 'User not found');
+    return taken;
   });
   route(app, 'POST', '/api/users/:id/reset', { roles: ADMIN, body: z.object({ authenticator: z.boolean().default(false) }) }, async ({ t, params, body }) => {
     const u = found(await t.one(`select id from users where id=$1 and status='active'`, [params.id]), 'User not found');
-    if (body.authenticator) await t.q('update users set mfa_enrolled=false, totp_secret_enc=null where id=$1', [u.id]);
+    // Without the authenticator the password alone would be enough to set up a new one, so it goes too: only the link gets back in.
+    if (body.authenticator) await t.q('update users set mfa_enrolled=false, totp_secret_enc=null, password_hash=null where id=$1', [u.id]);
     await t.q('update sessions set revoked_at=now() where user_id=$1 and revoked_at is null', [u.id]);
     return { setup_link: await issueSetupLink(t, u.id) };
   });
@@ -79,7 +99,7 @@ export function adminRoutes(app: FastifyInstance): void {
       legal_name: text(200), frn: blank(text(20)), pan: blank(text(10)), tan: blank(text(10)), gstin: blank(text(15)), address: blank(text(500)), state: z.enum(STATE_NAMES as [string, ...string[]]),
       lead_days: z.number().int().min(0).max(60), weekend_days: z.array(z.number().int().min(0).max(6)).max(3), restrict_partners: z.boolean(), front_desk_sees_all: z.boolean(), mfa_required: z.boolean(),
       settings: z.strictObject({
-        templates: z.record(z.enum(['chase', 'filed', 'fee', 'notice']), text(3000)).optional(),
+        templates: z.record(z.enum(['chase', 'filed', 'invoice', 'fee', 'notice']), text(3000)).optional(),
         chase: z.object({ enabled: z.boolean(), every_days: z.number().int().min(1).max(60), max_reminders: z.number().int().min(1).max(30) }).optional(),
         retention: z.object({ audit_years: z.number().int().min(7).max(30), gst_months: z.number().int().min(72).max(360), income_tax_years: z.number().int().min(6).max(30), confirmed_by: z.string().max(120).optional() }).optional(),
         contact_phone: z.string().max(30).optional(), bank_details: z.string().max(500).optional(),
@@ -128,7 +148,7 @@ export function adminRoutes(app: FastifyInstance): void {
     const id = params.id!;
     const g = found(await t.one('select * from client_groups where id=$1', [id]), 'Client not found');
     const data: Record<string, unknown> = { exported_at: new Date().toISOString(), client: g };
-    for (const table of ['entities', 'registrations', 'contacts', 'engagements', 'engagement_letters', 'fee_arrangements', 'portal_connections', 'obligations', 'due_date_changes', 'tasks', 'checklist_items', 'work_versions', 'review_events', 'filing_records', 'udins', 'client_actions', 'messages', 'invoices', 'receipts', 'time_entries', 'privacy_acceptances'])
+    for (const table of ['entities', 'registrations', 'contacts', 'engagements', 'engagement_letters', 'fee_arrangements', 'portal_connections', 'obligations', 'due_date_changes', 'tasks', 'checklist_items', 'work_versions', 'review_events', 'filing_records', 'udins', 'client_actions', 'messages', 'invoices', 'billed_fees', 'receipts', 'time_entries', 'privacy_acceptances'])
       data[table] = (await t.q(`select to_jsonb(x) - 'tsv' - 'firm_id' r from ${table} x where client_group_id=$1`, [id])).map((r) => r.r);
     const docs = await t.q('select id, filename, mime, size, sha256, version, received_at, entity_id, task_id, retention_until, purged_at, storage_key from documents where client_group_id=$1 order by received_at', [id]);
     data.documents = docs.map(({ storage_key: _s, ...d }) => ({ ...d, file: d.purged_at ? null : `documents/${d.id}-${d.filename}` }));

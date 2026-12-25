@@ -9,7 +9,7 @@ import { STAGE_NAMES } from './Status.tsx';
 const KEYS = ['stage', 'assignee', 'partner', 'manager', 'group', 'type', 'day', 'from', 'to'];
 const SLICES: Record<string, string> = {
   open: 'All open work', due10: 'Due in the next ten days', due10_risk: 'Due in ten days, at risk', due10_ok: 'Due in ten days, on track', overdue: 'Past the statutory date', held: 'Owed but not opened', blocked: 'Blocked', in_review: 'In review',
-  unverified: 'Filed but not verified', notices: 'Notices in the last 7 days', staff_word: 'Filed, no acknowledgement number', done: 'Finished', all: 'Everything',
+  unverified: 'Filed but not verified', notices: 'Notices in the last 7 days', client_late: 'Client has not done their step in time', staff_word: 'Filed, no acknowledgement number', done: 'Finished', all: 'Everything',
 };
 
 export function WorkList({ waiting }: { waiting?: boolean }) {

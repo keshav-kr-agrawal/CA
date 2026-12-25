@@ -12,6 +12,9 @@ import * as storage from '../storage.ts';
 import { kickTextExtraction } from '../jobs.ts';
 
 export const CHUNK = 512 * 1024;
+/** What one client, and all clients of a firm together, can send through links in a day. A link needs no sign-in, so it must not be able to fill the disk. */
+const LINK_DAY = 2e9;
+const FIRM_DAY = 20e9;
 
 const startInput = z.object({
   filename: text(300), size: z.number().int().min(1).max(config.maxFileBytes, 'Files can be up to 60 MB'),
@@ -96,7 +99,7 @@ export function documentRoutes(app: FastifyInstance): void {
     await t.update('documents', d.id, { task_id: k.id, entity_id: k.entity_id, checklist_item_id: body.item_id });
     if (body.item_id) {
       found(await t.one('select 1 from checklist_items where id=$1 and task_id=$2', [body.item_id, k.id]), 'Checklist item not found');
-      await receiveItem(t, body.item_id, d.id);
+      await receiveItem(t, body.item_id, d.id, true);
     }
     await setRetention(t, [d.id]);
   });
@@ -136,9 +139,13 @@ export function documentRoutes(app: FastifyInstance): void {
     const l = await open((req.params as any).token, req.ip);
     const b = startInput.pick({ filename: true, size: true, item_id: true }).parse(req.body);
     return tx(l.ctx, async (t) => {
-      if (b.item_id) found(await t.one('select 1 from checklist_items where id=$1 and client_group_id=$2', [b.item_id, l.groupId]), 'That request is no longer open');
-      const recent = await t.one(`select count(*)::int n from uploads where link_id=$1 and created_at > now() - interval '1 hour'`, [l.linkId]);
-      if (recent!.n >= 200) fail(429, 'Too many files in one hour. Try again later.');
+      if (b.item_id) found(await t.one(`select 1 from checklist_items c join tasks k on k.id = c.task_id where c.id=$1 and c.client_group_id=$2 and c.state <> 'waived' and k.status in ('not_started','in_progress','blocked')`, [b.item_id, l.groupId]), 'That request is no longer open');
+      // One at a time per link, so that many uploads started together are still counted.
+      await t.q('select 1 from upload_links where id=$1 for update', [l.linkId]);
+      const recent = (await t.one(`select count(*) filter (where created_at > now() - interval '1 hour')::int n, coalesce(sum(size), 0)::float8 bytes from uploads where link_id=$1 and created_at > now() - interval '1 day'`, [l.linkId]))!;
+      if (recent.n >= 200) fail(429, 'Too many files in one hour. Try again later.');
+      const all = (await t.one(`select coalesce(sum(size), 0)::float8 bytes from uploads where source='client_link' and created_at > now() - interval '1 day'`))!;
+      if (recent.bytes + b.size > LINK_DAY || all.bytes + b.size > FIRM_DAY) fail(429, 'That is more than can be sent in one day. Try again tomorrow, or ask the firm.');
       return startUpload(t, { ...b, entity_id: null, task_id: null, supersedes_id: null, source: 'upload' }, { linkId: l.linkId, groupId: l.groupId, source: 'client_link' });
     });
   });

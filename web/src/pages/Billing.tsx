@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Link, useSearch } from 'wouter';
 import { send, useData } from '../api.ts';
-import { day, hours, plural, rs, STATES } from '../format.ts';
-import { ActionButton, Button, ClientPick, Empty, Form, Input, Loading, Page, Pager, Popup, Section, Select, useMe } from '../ui.tsx';
+import { day, hours, num, period, plural, rs, STATES } from '../format.ts';
+import { ActionButton, Button, Check, ClientPick, Empty, Form, Input, Loading, Page, Pager, Popup, Section, Select, useCan, useMe } from '../ui.tsx';
 
 const paise = (n: number) => Math.round(n * 100);
 export function Billing() {
@@ -15,7 +15,8 @@ export function Billing() {
   const wip = useData(tab === 'wip' ? '/api/wip' : null);
   const fy = Number(today.slice(5, 7)) < 4 ? Number(today.slice(0, 4)) - 1 : Number(today.slice(0, 4));
   return (
-    <Page title="Billing" actions={<><Popup label="Export for Tally" title="Export invoices">{(close) => <form action="/api/export/invoices.csv" onSubmit={() => setTimeout(close, 100)}><div className="cols"><Input label="From" name="from" type="date" defaultValue={`${fy}-04-01`} required /><Input label="To" name="to" type="date" defaultValue={today} required /></div><p className="small muted">A CSV with one line per invoice and the tax split out. Map the columns once in your accounting software's import.</p><div className="actions"><Button type="submit" kind="main">Download</Button></div></form>}</Popup><NewInvoice today={today} /></>}>
+    <Page title="Billing" actions={<><Popup label="Export for Tally" title="Export invoices">{(close) => <form action="/api/export/invoices.csv" onSubmit={() => setTimeout(close, 100)}><div className="cols"><Input label="From" name="from" type="date" defaultValue={`${fy}-04-01`} required /><Input label="To" name="to" type="date" defaultValue={today} required /></div><p className="small muted">A CSV with one line per invoice and the tax split out. Map the columns once in your accounting software's import.</p><div className="actions"><Button type="submit" kind="main">Download</Button></div></form>}</Popup><BillMany today={today} /><NewInvoice today={today} /></>}>
+      <Drafts />
       <div className="tabs" role="tablist"><button role="tab" aria-selected={tab === 'invoices'} onClick={() => setTab('invoices')}>Invoices</button><button role="tab" aria-selected={tab === 'ageing'} onClick={() => setTab('ageing')}>Who owes what</button><button role="tab" aria-selected={tab === 'wip'} onClick={() => setTab('wip')}>Work against fees</button></div>
       {tab === 'invoices' && <><div className="filters"><select aria-label="Show" value={show} onChange={(e) => { setShow(e.target.value); setPage(0); }}><option value="status=unpaid">Unpaid</option><option value="over=0">Past due</option><option value="over=60">Over 60 days late</option><option value="status=draft">Drafts</option><option value="status=sent">All issued</option><option value="status=cancelled">Cancelled</option></select></div>
         {!r.data ? <Loading of={r} /> : !r.data.rows.length ? <Empty>No invoices here.</Empty> : <div className="scroll"><table className="stack"><thead><tr><th>Invoice</th><th>Client</th><th>Due</th><th className="n">Total</th><th className="n">Outstanding</th><th></th></tr></thead><tbody>{r.data.rows.map((i: any) => <tr key={i.id}><td><a href={`/print/invoice/${i.id}`} target="_blank" rel="noreferrer">{i.status === 'draft' ? 'Draft' : i.number}</a><div className="small muted">{day(i.issued_on, true)}</div></td><td><Link href={`/clients/${i.client_group_id}`}>{i.entity_name}</Link></td><td data-l="Due">{day(i.due_on, true)}{i.status === 'sent' && i.balance_paise > 0 && i.days_over > 0 && <div className="small risk-text">{i.days_over} days late</div>}</td><td className="n" data-l="Total">{rs(i.total_paise, 2)}</td><td className="n" data-l="Outstanding">{i.status === 'sent' ? rs(i.balance_paise, 2) : ''}</td><td><span className="row">
@@ -26,6 +27,34 @@ export function Billing() {
       {tab === 'wip' && <Section title="Last twelve months"><p className="note">Work is valued at each person's hourly rate, set under Settings. Where nobody logged time, the usual estimate for that type of work is used, so unbilled effort shows without timesheets. The 200 clients with the most unbilled work come first.</p>{!wip.data ? <Loading of={wip} /> : !wip.data.length ? <Empty>No finished work or fees yet.</Empty> : <div className="scroll"><table><thead><tr><th>Client</th><th className="n">Time logged</th><th className="n">Time assumed</th><th className="n">Extra jobs</th><th className="n">Value of work</th><th className="n">Agreed yearly fee</th><th className="n">Billed</th><th className="n">Not billed</th></tr></thead><tbody>{wip.data.map((w: any) => <tr key={w.id}><td><Link href={`/clients/${w.id}`}>{w.name}</Link></td><td className="n">{hours(w.logged_minutes)}</td><td className="n muted">{hours(w.assumed_minutes)}</td><td className="n">{w.adhoc || ''}</td><td className="n">{rs(w.value_paise)}</td><td className={`n ${w.quoted_paise !== null && w.value_paise > w.quoted_paise ? 'risk-text' : ''}`}>{rs(w.quoted_paise)}</td><td className="n">{rs(w.billed_paise)}</td><td className="n">{w.unbilled_paise > 0 ? rs(w.unbilled_paise) : ''}</td></tr>)}</tbody></table></div>}</Section>}
     </Page>
   );
+}
+
+const BASES = { monthly: 'Monthly fees', quarterly: 'Quarterly fees', annual: 'Yearly fees', per_filing: 'Fees per filing', one_time: 'One-time fees' };
+/** Invoices for everyone whose fee falls in a period. It only makes drafts, and never bills the same fee twice for a period. */
+function BillMany({ today }: { today: string }) {
+  const y = Number(today.slice(0, 4)) - (Number(today.slice(5, 7)) < 4 ? 1 : 0);
+  const fy = (n: number) => `${n}-${String((n + 1) % 100).padStart(2, '0')}`;
+  const months = Array.from({ length: 14 }, (_, i) => new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - i, 1)).toISOString().slice(0, 7));
+  const PERIODS: Record<string, string[]> = { monthly: months, per_filing: months, quarterly: [y, y - 1].flatMap((n) => ['Q4', 'Q3', 'Q2', 'Q1'].map((q) => `${fy(n)}-${q}`)), annual: [fy(y + 1), fy(y), fy(y - 1)], one_time: [] };
+  const NOW: Record<string, string> = { monthly: today.slice(0, 7), per_filing: today.slice(0, 7), quarterly: `${fy(y)}-Q${Math.floor(((Number(today.slice(5, 7)) + 8) % 12) / 3) + 1}`, annual: fy(y), one_time: '' };
+  const [basis, setBasis] = useState('monthly');
+  const [p, setP] = useState(NOW.monthly!);
+  const r = useData(`/api/billing/run?basis=${basis}&period=${p}`);
+  const later = new Date(Date.parse(today) + 30 * 86400000).toISOString().slice(0, 10);
+  return <Popup label="Invoice many clients" title="Invoice many clients">{(close) => <Form submit="Prepare the drafts" after={() => { close(); dispatchEvent(new Event('job-started')); }} done="Started. The bar at the top shows how far it has got." onSave={(v) => send('POST', '/api/billing/run', { basis, period: p, issued_on: v.issued_on, due_on: v.due_on })}>
+    <div className="cols"><Select label="Which fees" value={basis} onChange={(e) => { setBasis(e.target.value); setP(NOW[e.target.value]!); }} options={BASES} />{basis !== 'one_time' && <Select label={basis === 'per_filing' ? 'Filed in' : 'For'} value={p} onChange={(e) => setP(e.target.value)} options={PERIODS[basis]!.map((x) => [x, period(x)])} />}</div>
+    <div className="cols"><Input label="Invoice date" name="issued_on" type="date" defaultValue={today} required /><Input label="Due" name="due_on" type="date" defaultValue={later} required /></div>
+    <p>{!r.data ? 'Counting…' : r.data.clients ? <><b>{plural(r.data.clients, 'client')}</b>, {plural(r.data.fees, 'charge')}, {rs(r.data.amount_paise)} before GST. These are made as drafts: look at them, then issue.</> : 'Nothing is left to bill for this. Fees already billed for the period are not billed again.'}</p>
+    <p className="small muted">Fees come from the Fees tab of each client. Hourly fees are left out: raise those by hand from Work against fees.</p></Form>}</Popup>;
+}
+
+function Drafts() {
+  const d = useData('/api/billing/drafts').data;
+  const can = useCan();
+  if (!d || d.n < 2) return null;
+  return <div className="banner between"><span><b>{plural(d.n, 'draft')}</b> not issued yet, {rs(d.total_paise)} with tax.</span><Popup label={`Issue all ${num(d.n)}`} title={`Issue ${num(d.n)} invoices`} kind="main">{(close) => <Form submit="Issue them" after={() => { close(); dispatchEvent(new Event('job-started')); }} done="Started. The bar at the top shows how far it has got." onSave={(v) => send('POST', '/api/billing/issue', { tell: !!v.tell, expect: d.n })}>
+    <p>Each gets the next number in the series, in order of date. An issued invoice cannot be edited, only cancelled, so look through the drafts first.</p><p>They come to {rs(d.total_paise, 2)} with tax, dated {day(d.first, true)}{d.last !== d.first && ` to ${day(d.last, true)}`}.</p>
+    {can.message && <Check name="tell" label="Write to each client with the amount, what it is for and the due date" hint="Email goes out by itself if it is set up. WhatsApp messages wait in the outbox. Clients who have not agreed to be written to are skipped." />}</Form>}</Popup></div>;
 }
 
 function NewInvoice({ today }: { today: string }) {

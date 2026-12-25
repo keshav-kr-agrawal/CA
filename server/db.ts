@@ -98,9 +98,9 @@ function jsonable(v: unknown): unknown {
   return v;
 }
 
-export async function tx<T>(ctx: Ctx, fn: (t: Tx) => Promise<T>): Promise<T> {
+export async function tx<T>(ctx: Ctx, fn: (t: Tx) => Promise<T>, from: pg.Pool = pool): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    const client = await pool.connect();
+    const client = await from.connect();
     let broken: Error | undefined;
     try {
       await client.query('begin');

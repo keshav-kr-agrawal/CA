@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { json, type Tx } from '../db.ts';
 import { AppError, fail, found } from '../errors.ts';
-import { checkAck } from '../domain/identifiers.ts';
+import { checkAck, findAcks } from '../domain/identifiers.ts';
 import { checklistRows } from '../engine/sync.ts';
 import { activeStaff, blank, can, dayString, has, onlyMine, route, text, uuid, type User } from '../http.ts';
 import { dueMoneyCount, outstandingCount } from '../domain/tiles.ts';
@@ -23,7 +23,9 @@ const OBLIGATION_STATUS: Record<string, string> = {
 export async function setStatus(t: Tx, task: any, status: string, extra: Record<string, unknown> = {}): Promise<void> {
   const done = ['filed', 'verified', 'closed'].includes(status);
   // The obligation goes first: finishing a task can end the assistant's access to the client, and with it to this row.
-  if (task.obligation_id && OBLIGATION_STATUS[status] && !(await t.update('obligations', task.obligation_id, { status: OBLIGATION_STATUS[status] }))) fail(409, 'This work changed while you were editing it. Reload and try again.');
+  // Work with nothing to file on a portal is finished when it is closed.
+  const portal = status === 'closed' && !task.requires_filing ? 'filed' : OBLIGATION_STATUS[status];
+  if (task.obligation_id && portal && !(await t.update('obligations', task.obligation_id, { status: portal }))) fail(409, 'This work changed while you were editing it. Reload and try again.');
   const n = await t.update('tasks', task.id, {
     status, review_stage: status === 'in_review' ? extra.review_stage : null,
     blocked_reason: status === 'blocked' ? extra.blocked_reason : null, blocked_since: status === 'blocked' ? new Date() : null,
@@ -86,7 +88,7 @@ export function workRoutes(app: FastifyInstance): void {
     const { counts, days } = (await t.one(
       `with w as materialized (select w.is_open, w.statutory_due, w.at_risk from work_items w where ${mine} and w.is_open and w.statutory_due <= app_today() + 10)
        select (select row_to_json(c) from (select ${(['due10', 'due10_risk', 'due10_ok', 'overdue'] as Slice[]).map(count).join(', ')},
-           ${(['held', 'unverified', 'notices', 'blocked', 'in_review', 'staff_word'] as Slice[]).map((s) => `(select count(*)::int from work w where ${mine} and ${SLICES[s]}) as ${s}`).join(', ')},
+           ${(['held', 'unverified', 'notices', 'blocked', 'in_review', 'staff_word', 'client_late'] as Slice[]).map((s) => `(select count(*)::int from work w where ${mine} and ${SLICES[s]}) as ${s}`).join(', ')},
            (select count(*)::int from work w where ${mine} and ${WAITING_ON_ME.replaceAll('$U', '$1')}) as waiting from w) c) as counts,
          (select json_agg(x order by x.day) from (
            select d::date::text as day, count(w.is_open) filter (where w.at_risk)::int as risk, count(w.is_open) filter (where not w.at_risk)::int as ok,
@@ -142,7 +144,8 @@ export function workRoutes(app: FastifyInstance): void {
           [item.entity_id, item.task_type, item.period_key, item.obligation_id])
       : undefined;
     const rule = item.obligation_id ? await t.one('select r.source_note, r.confirmed_at, r.version from due_rules r join obligations o on o.rule_id = r.id where o.id=$1', [item.obligation_id]) : undefined;
-    return { item, task, checklist, documents, versions, reviews, filing, udins, actions, minutes: time.minutes, dates, template, contacts, messages, previous, rule };
+    const found_ack = item.status === 'approved' && task.requires_filing ? await findAck(t, id, template?.ack_type ?? null) : [];
+    return { found_ack, item, task, checklist, documents, versions, reviews, filing, udins, actions, minutes: time.minutes, dates, template, contacts, messages, previous, rule };
   });
 
   // ---- ad hoc work: a client request or an internal decision
@@ -337,11 +340,19 @@ export function workRoutes(app: FastifyInstance): void {
   route(app, 'POST', '/api/tasks/:id/client-actions', { body: z.object({ kind: z.enum(['gst_evc', 'aadhaar_otp', 'dsc_sign', 'approval', 'other']), contact_id: blank(uuid), hours: z.number().int().min(1).max(168).default(24), note: blank(text(300)) }) }, async ({ t, params, body, user }) => {
     const k = await loadTask(t, params.id!);
     if (/\b\d{4,8}\b/.test(body.note ?? '')) fail(422, 'Do not write codes here. One-time codes must never be stored.');
+    if (body.contact_id) found(await t.one('select 1 from contacts where id=$1 and client_group_id=$2', [body.contact_id, k.client_group_id]), 'Contact not found');
     await t.insert('client_actions', { id: randomUUID(), client_group_id: k.client_group_id, task_id: k.id, kind: body.kind, contact_id: body.contact_id, requested_by: user.id, note: body.note, escalate_at: new Date(Date.now() + body.hours * 3600_000) });
   });
   route(app, 'POST', '/api/client-actions/:id', { body: z.object({ status: z.enum(['done', 'failed']) }) }, async ({ t, params, body, user }) => {
     if (!(await t.run(`update client_actions set status=$2, completed_by=$3, completed_at=now() where id=$1 and status='requested'`, [params.id, body.status, user.id]))) throw new AppError(404, 'Request not found');
   });
+}
+
+/** Acknowledgement numbers read from this task's own files, newest first, for a person to compare with the page and accept. */
+async function findAck(t: Tx, taskId: string, type: string | null) {
+  const docs = await t.q(`select d.id, d.filename, d.mime, x.body from documents d join document_text x on x.document_id = d.id where d.task_id=$1 and d.purged_at is null order by d.received_at desc limit 10`, [taskId]);
+  const seen = new Set<string>();
+  return docs.flatMap((d) => findAcks(type, d.body).filter((a) => !seen.has(a.value) && seen.add(a.value)).map((a) => ({ ...a, document: { id: d.id, filename: d.filename, mime: d.mime } }))).slice(0, 3);
 }
 
 async function capacityWarning(t: Tx, userId: string): Promise<string | null> {

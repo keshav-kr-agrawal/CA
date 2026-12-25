@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -128,7 +128,8 @@ test('an imported tracker is not indexed and does not hold up documents behind i
 test('mail to the client address is filed under the client once, attachments and all', async () => {
   const to = (await F.as.manager!.get(`/api/clients/${c.id}/address`)).address;
   const raw = Buffer.from(['From: Asha <asha@example.test>', `To: ${to}`, 'Subject: Statement', 'Message-ID: <m1@example.test>', 'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary=b', '', '--b', 'Content-Type: text/plain', '', 'Please find attached', '--b', 'Content-Type: application/pdf; name="s.pdf"', 'Content-Disposition: attachment; filename="s.pdf"', 'Content-Transfer-Encoding: base64', '', pdf('Mailed').toString('base64'), '--b--', ''].join('\r\n'));
-  const send = (sig?: string) => new Client().call('POST', '/api/inbound/email', raw, { 'content-type': 'message/rfc822', 'x-ca-recipient': to, 'x-ca-signature': sig ?? createHmac('sha256', 'test-secret').update(`${to}\n`).update(raw).digest('hex') });
+  const digest = createHash('sha256').update(raw).digest('hex');
+  const send = (sig?: string) => new Client().call('POST', '/api/inbound/email', raw, { 'content-type': 'message/rfc822', 'x-ca-recipient': to, 'x-ca-digest': digest, 'x-ca-signature': sig ?? createHmac('sha256', 'test-secret').update(`${to}\n${digest}`).digest('hex') });
   assert.equal((await send('00')).status, 401);
   assert.equal((await send()).status, 200);
   assert.equal((await send()).status, 200);

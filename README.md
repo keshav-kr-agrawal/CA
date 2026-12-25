@@ -457,7 +457,15 @@ Start with 6.4 (the compliance calendar), 7 (the data model) and 10 (the build o
 
 ## 15. What has been built
 
-Phases 0, 1, 2 and 4 of section 10, part of phase 5 (enquiries, referrals and proposals), and phase 3 as manual status with evidence. There are no portal connections yet.
+Phases 0, 1, 2 and 4 of section 10, part of phase 5 (enquiries, referrals, proposals, and acknowledgement numbers read from uploaded files for a person to confirm), and phase 3 as manual status with evidence.
+
+Added beyond the specification: many firms on one installation, with registration and an operator page; permissions per person; firms of a lakh of clients or more; invoices for many clients at once; and types of work a firm makes up for itself.
+
+Not built, because each needs something only the firm or vendor can get:
+
+- **GST and Income Tax portal connections:** a GSP contract and ERI registration.
+- **Sending WhatsApp messages by itself:** a Meta business account and approved templates. Until then a person sends each prepared message with one tap.
+- **ICAI's bulk UDIN file:** its template has to be downloaded from the member's own UDIN login. UDINs are recorded one at a time.
 
 - [Running it](docs/operations.md): try the demo, put it on a server, back it up
 - [Due dates](docs/due-dates.md): where each rule comes from and which to check first

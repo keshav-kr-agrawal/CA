@@ -2,13 +2,14 @@ import { useState } from 'react';
 import { Link } from 'wouter';
 import { call, refresh } from '../api.ts';
 import { plural, STATES } from '../format.ts';
-import { Button, Check, Form, Input, Page, Person, Section, Select, useMe } from '../ui.tsx';
+import { Button, Check, Form, Input, Page, Person, Section, Select, useCan, useMe } from '../ui.tsx';
 
-const FIELD: Record<string, string> = { name: 'Client or entity name', group: 'Group or family', type: 'Type of entity', pan: 'PAN', gstin: 'GSTIN', tan: 'TAN', cin: 'CIN or LLPIN', state: 'State', scheme: 'GST scheme', partner: 'Partner', manager: 'Manager', contact: 'Contact person', phone: 'Phone', email: 'Email' };
+const FIELD: Record<string, string> = { name: 'Client or entity name', group: 'Group or family', type: 'Type of entity', pan: 'PAN', gstin: 'GSTIN', tan: 'TAN', cin: 'CIN or LLPIN', state: 'State', scheme: 'GST scheme', partner: 'Partner', manager: 'Manager', contact: 'Contact person', phone: 'Phone', email: 'Email', fee: 'Fee (Rs, before GST)', fee_basis: 'Fee is for (month, quarter, year)' };
 
 /** Accepts the tracker as it is. The original file is kept and nothing is saved until the preview looks right. */
 export function Import() {
   const { firm, today } = useMe();
+  const can = useCan();
   const [f, setF] = useState<any>();
   const [error, setError] = useState('');
   const [result, setResult] = useState<any>();
@@ -27,11 +28,11 @@ export function Import() {
       {!f && <p className="note">Useful columns, under any heading: {Object.values(FIELD).join(', ')}. Only the name is needed.</p>}
       {error && <p className="error">{error}</p>}
       {f && !result && <Form submit="Preview" onSave={async (v) => {
-        const mapping = Object.fromEntries(Object.keys(FIELD).filter((k) => v[`m_${k}`] !== '').map((k) => [k, Number(v[`m_${k}`])]));
+        const mapping = Object.fromEntries(Object.keys(FIELD).filter((k) => v[`m_${k}`]).map((k) => [k, Number(v[`m_${k}`])]));
         const b = { header: f.header, mapping, partner_id: v.partner_id, manager_id: v.manager_id, state: v.state, track_from: v.track_from, letters_on_record: v.letters_on_record, authorisations_on_record: v.authorisations_on_record };
         setResult(await call('POST', `/api/import/${f.id}/run`, { ...b, dry_run: true })); setBody(b);
       }}>
-        <Section title={`What each column means (${plural(f.rows, 'row')}, headings on row ${f.header + 1})`}><div className="cols">{Object.entries(FIELD).map(([k, l]) => <Select key={k} label={l} name={`m_${k}`} defaultValue={f.mapping[k] ?? ''} empty="Not in the file" options={f.columns.map((c: string, i: number) => [String(i), `${c}${f.sample[0]?.[i] ? ` (${String(f.sample[0][i]).slice(0, 20)})` : ''}`])} />)}</div></Section>
+        <Section title={`What each column means (${plural(f.rows, 'row')}, headings on row ${f.header + 1})`}><div className="cols">{Object.entries(FIELD).filter(([k]) => can.fees || !k.startsWith('fee')).map(([k, l]) => <Select key={k} label={l} name={`m_${k}`} defaultValue={f.mapping[k] ?? ''} empty="Not in the file" options={f.columns.map((c: string, i: number) => [String(i), `${c}${f.sample[0]?.[i] ? ` (${String(f.sample[0][i]).slice(0, 20)})` : ''}`])} />)}</div></Section>
         <Section title="Where the file does not say"><div className="cols"><Person label="CA in charge" name="partner_id" roles={['partner', 'principal']} required /><Person label="Manager" name="manager_id" roles={['manager', 'partner', 'principal']} required /><Select label="State" name="state" defaultValue={firm.state} options={STATES.map((s) => [s, s])} /><Input label="Track due dates from" name="track_from" type="date" defaultValue={today} required hint="Earlier dates are taken as already dealt with" /></div>
           <Check name="letters_on_record" label="We hold signed engagement letters for these clients" hint="Recorded with your name. Without this, filing work stays closed until each letter is recorded." /><Check name="authorisations_on_record" label="These clients have authorised us on the portals we use for them" hint="Recorded with your name." /></Section>
       </Form>}

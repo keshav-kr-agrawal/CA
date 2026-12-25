@@ -59,6 +59,7 @@ export function Morning() {
           {tally(c.blocked, 'blocked', '/work?slice=blocked')}
           {tally(m.documents, 'clients with documents pending over 7 days', '/chase?days=7')}
           {m.fees !== null && tally(m.fees, 'clients with fees overdue beyond 60 days', '/billing?over=60')}
+          {tally(c.client_late, 'waiting for a client who has not replied in time', '/work?slice=client_late')}
           {tally(c.staff_word, 'filings with no acknowledgement number', '/work?slice=staff_word')}
         </div>
       </Section>

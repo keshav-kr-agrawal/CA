@@ -42,15 +42,32 @@ openssl rand -hex 32 > backup-passphrase
 docker compose up -d --build
 ```
 
-5. Create the firm. This prints a link, valid for 72 hours, where the administrator sets a password and an authenticator app:
+5. Create your own operator account. An operator approves and suspends firms and cannot see anything inside them. This prints a link, valid for 72 hours, where you set a password; you add an authenticator app when you first sign in:
+
+```bash
+docker compose run --rm migrate node server/create-operator.ts "Your name" you@example.com
+```
+
+If you lose your phone, run the same command with `new-phone` at the end.
+
+## Adding firms
+
+Sign in at `https://YOUR-DOMAIN/platform`. A firm gets in one of two ways:
+
+- **It asks.** "Register your firm" on the sign-in page sends you a request. Nothing exists until you approve it. **Check first that the firm is real and that the person belongs to it**, for example by calling the number ICAI lists. Set `SIGNUP=off` to take the form away.
+- **You add it** with "Add a firm".
+
+Either way its first administrator gets a link to choose a password. With email set up it is sent to them; otherwise the page shows it to you to pass on. That person then adds everyone else.
+
+Firms share the installation but nothing else: each has its own people, clients and document key, and the database refuses to show one firm's rows to another. A firm that wants its own copy can have its own server.
+
+"Suspend" on the Firms tab signs everyone in that firm out, kills client links, pauses its background work and sends nothing. It deletes nothing, and "Resume" undoes it.
+
+The same can be done from the server without the web page:
 
 ```bash
 docker compose run --rm migrate node server/create-firm.ts "Firm name" "Maharashtra" "Administrator name" admin@firm.example
 ```
-
-Repeat step 5 for every firm. Firms share the installation but nothing else: each has its own people, clients and document key, and the database refuses to show one firm's rows to another. A firm that wants its own copy can have its own server.
-
-List the firms, or stop one from being used and start it again. Stopping signs everyone out, kills client links and sends nothing. It deletes nothing.
 
 ```bash
 docker compose run --rm migrate node server/firms.ts
@@ -71,17 +88,29 @@ To update, take a backup, get the new code, then run `docker compose up -d --bui
 1. **Due dates:** check and confirm every rule. Start with the list at the end of [due-dates.md](due-dates.md). Enter current extensions and the firm's State holidays.
 2. **Settings:** add people. Tick Admin for everyone who needs full access; there is no limit. For everyone else, choose a role and switch single permissions on or off where the role does not fit. Confirm the retention periods with an adviser, and write the privacy notice.
 3. **Import:** bring in the existing tracker as CSV or Excel, one CA's clients at a time, up to 200,000 rows a file. A preview shows what will happen first. Large files are saved in the background. To give clients to someone else later, filter the Clients page and press Allocate.
-4. **Each client:** record the signed engagement letter and the portal authorisation. Work is held until both are there.
+4. **Your own work:** add what the firm does beyond statutory returns, such as monthly bookkeeping, in Settings under Types of work. Repeating work opens by itself for every client with a service, or only for the clients you tick.
+5. **Each client:** record the signed engagement letter and the portal authorisation. Work is held until both are there.
+
+## Billing many clients
+
+Record each client's fee once, on their Fees tab or as a column in the import. Then on the Billing page:
+
+1. **Invoice many clients** makes a draft for everyone whose fee falls in the month, quarter or year you pick. A fee is never billed twice for the same period, and cancelling an invoice frees its period.
+2. Look through the drafts.
+3. **Issue all** gives them numbers in order of date and can write to each client.
+
+Hourly fees are left out; raise those by hand from "Work against fees". On the test machine below, runs of 10,000 and 5,000 clients suggest about seven minutes to draft and nine to issue for 100,000. It runs in the background and carries on after a restart.
 
 ## Email
 
-Without `SMTP_URL`, reminders wait in Documents needed for someone to send by WhatsApp or from their own mail. With `SMTP_URL` and `MAIL_FROM` set, the server sends them. Sending has been tested against a local mail server, not a commercial provider. The provider must support TLS.
+Without `SMTP_URL`, reminders wait in Documents needed for someone to send by WhatsApp or from their own mail. With `SMTP_URL` and `MAIL_FROM` set, the server sends them, and people can reset a forgotten password themselves (they still need their authenticator). Without it, an administrator of the firm gives them a new link under Settings, People. Sending has been tested against a local mail server, not a commercial provider. The provider must support TLS.
 
 For replies to file themselves, set `INBOUND_DOMAIN` and `INBOUND_SECRET`, and have the mail provider post each raw message to `/api/inbound/email` with these headers:
 
 - `content-type: message/rfc822`
 - `x-ca-recipient`: the address it was sent to
-- `x-ca-signature`: hex HMAC-SHA256, keyed with the secret, of the recipient, a newline, then the message
+- `x-ca-digest`: hex SHA-256 of the message
+- `x-ca-signature`: hex HMAC-SHA256, keyed with the secret, of the recipient, a newline, then the digest
 
 ## Backups
 
@@ -121,11 +150,12 @@ The restore refuses to run if there is anything in the target. The last command 
 | Variable | Meaning |
 |---|---|
 | `BASE_URL` | Public address; used in every link sent out |
-| `DATABASE_URL`, `OWNER_DATABASE_URL` | The restricted and the owner database sign-ins |
+| `DATABASE_URL`, `OWNER_DATABASE_URL` | The restricted and the owner database sign-ins. The running app needs only the first; give the owner's only to the commands above |
 | `MASTER_KEY` | 64 hex characters; unlocks every firm's document key |
 | `DATA_DIR` | Where encrypted documents are kept |
 | `HOSTING_REGION` | Shown to the firm as the place its data is stored |
-| `TRUST_PROXY` | `true` only behind your own web server |
+| `TRUST_PROXY` | `true` only behind your own web server, or the number of web servers in front of the app |
+| `SIGNUP` | `off` hides "Register your firm" |
 | `SMTP_URL`, `MAIL_FROM`, `INBOUND_DOMAIN`, `INBOUND_SECRET` | Email, above |
 | `PORT`, `HOST` | Where the app listens |
 

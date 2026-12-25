@@ -11,6 +11,7 @@ export const DEFAULT_TEMPLATES: Record<string, string> = {
   chase: 'Dear {name},\n\nWe need the following for {client}:\n{items}\n\nPlease upload them here, no password needed:\n{link}\n\n{firm}',
   filed: 'Dear {name},\n\n{work} for {entity} ({period}) was filed on {date}. Reference: {reference}.\n\n{firm}',
   fee: 'Dear {name},\n\nInvoice {invoice} for Rs {amount} was due on {date}. Please arrange payment.\n\n{firm}',
+  invoice: 'Dear {name},\n\nInvoice {invoice} for {entity}:\n{items}\n\nTotal with tax: Rs {amount}, due on {date}.\n\n{bank}\n\n{firm}',
   notice: 'Dear {name},\n\nA notice has been received for {entity}. We are preparing the reply and will contact you for the papers we need.\n\n{firm}',
 };
 export const fill = (tpl: string, v: Record<string, string>): string => tpl.replace(/\{(\w+)\}/g, (m, k) => v[k] ?? m);
@@ -71,6 +72,12 @@ let transport: Transporter | undefined;
 export const canEmail = (): boolean => !!(config.smtpUrl && config.mailFrom);
 /** Address that files replies and attachments under the client. */
 export const inboundAddress = (groupId: string): string | null => (config.inboundDomain ? `client-${groupId.replace(/-/g, '')}@${config.inboundDomain}` : null);
+
+/** Mail about someone's own account. Never carries anything about a client. */
+export async function sendAccountEmail(to: string, subject: string, text: string): Promise<void> {
+  transport ??= nodemailer.createTransport(config.smtpUrl, { requireTLS: config.production } as any);
+  await transport.sendMail({ from: config.mailFrom, to, subject, text });
+}
 
 export async function deliverEmail(m: { to_address: string; subject: string | null; body: string; client_group_id: string }): Promise<string> {
   if (!canEmail()) fail(409, 'Email sending is not set up on this server');

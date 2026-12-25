@@ -99,3 +99,6 @@ dialog { border: 0; border-radius: 10px; padding: 0; background: var(--surface);
   table.stack, .stack tbody, .stack tr, .stack td { display: block; } .stack thead { display: none; } .stack tr { padding: .6rem .8rem; border-bottom: 1px solid var(--line); } .stack td { border: 0; padding: .12rem 0; text-align: left; } .stack td:empty { display: none; } .stack td[data-l]::before { content: attr(data-l) ' '; color: var(--muted); font-size: .85rem; }
 }
 @media (prefers-reduced-motion: no-preference) { .toast { animation: rise .18s ease-out; } @keyframes rise { from { transform: translateY(8px); opacity: 0; } } }
+.signin.wide { max-width: 34rem; margin-top: 6vh; } .signin-more { display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; margin-top: 1.4rem; }
+.platform { max-width: 68rem; margin: 0 auto; padding: 1.6rem 1.2rem 4rem; }
+mark { background: var(--wait-soft); color: inherit; border-radius: 3px; padding: 0 .1rem; } .found { border-left: 3px solid var(--line); padding-left: .8rem; margin: .6rem 0 1rem; overflow-wrap: anywhere; }

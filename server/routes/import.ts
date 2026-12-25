@@ -3,17 +3,17 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { addDocument, readDocument } from '../domain/documents.ts';
 import { draftImport, FIELDS, guess, inOrder, readRows, saveImport, SMALL, type ImportOptions } from '../domain/import.ts';
-import { startJob, STEPS } from '../bulk.ts';
+import { person, startJob, STEPS } from '../bulk.ts';
 import type { Tx } from '../db.ts';
 import { STATE_NAMES } from '../domain/identifiers.ts';
 import { fail, found } from '../errors.ts';
-import { activeStaff, dayString, route, text, uuid } from '../http.ts';
+import { activeStaff, can, dayString, route, text, uuid } from '../http.ts';
 
 type Drafts = ReturnType<typeof draftImport>;
 const rowsIn = (groups: Drafts['groups']) => groups.reduce((n, g) => n + [...g.entities.values()].reduce((m, e) => m + e.rows.length, 0), 0);
-async function drafts(t: Tx, imp: { document_id: string; filename: string }, o: ImportOptions): Promise<Drafts> {
+async function drafts(t: Tx, imp: { document_id: string; filename: string }, o: ImportOptions, wait = false): Promise<Drafts> {
   const { bytes } = await readDocument(t, imp.document_id);
-  return draftImport(await readRows(bytes, imp.filename), o);
+  return draftImport(await readRows(bytes, imp.filename, wait), o);
 }
 
 /** The file being imported in the background, kept between batches so it is read once. */
@@ -22,10 +22,12 @@ const BATCH = 100;
 const KEEP = 2000;
 STEPS.import = async (t, job) => {
   const { import_id, options } = job.params;
-  if (reading?.job !== job.id) reading = { job: job.id, drafts: await drafts(t, found(await t.one('select document_id, filename from imports where id=$1', [import_id])), options) };
+  if (reading?.job !== job.id) reading = { job: job.id, drafts: await drafts(t, found(await t.one('select document_id, filename from imports where id=$1', [import_id])), options, true) };
   const { groups, report } = reading.drafts;
   const from = Number(job.cursor ?? 0);
-  const by = found(await t.one('select id, name from users where id=$1', [job.created_by]));
+  // Someone may have left, or lost the permission, since the last batch.
+  const by = await person(t, job.created_by, 'add_clients');
+  await activeStaff(t, [options.partner_id, options.manager_id]);
   const r = await saveImport(t, groups.slice(from, from + BATCH), options, import_id, by);
   const was = job.cursor === null ? { clients: 0, entities: 0, left_out: report.length, rows: report.slice(0, KEEP) } : job.result;
   const bad = r.rows.filter((x) => !x.ok);
@@ -39,7 +41,9 @@ STEPS.import = async (t, job) => {
   return { cursor: String(from + done), done, result, finished };
 };
 
-export function importRoutes(app: FastifyInstance): void {
+/** Registered in a scope of its own, so that no other address takes files of this size, and only after sign-in. */
+export async function importRoutes(app: FastifyInstance): Promise<void> {
+  app.addHook('onRequest', async (req) => { if (!req.session?.mfa_ok) fail(401, 'Sign in to continue'); });
   app.addContentTypeParser('application/x-tracker', { parseAs: 'buffer', bodyLimit: 40 * 1024 * 1024 }, (_r, b, done) => done(null, b));
 
   // Step 1: keep the original, show what was understood.
@@ -62,7 +66,9 @@ export function importRoutes(app: FastifyInstance): void {
       dry_run: z.boolean(), header: z.number().int().min(0).max(50), mapping: z.partialRecord(z.enum(FIELDS), z.number().int().min(0).max(500)), partner_id: uuid, manager_id: uuid,
       state: z.enum(STATE_NAMES as [string, ...string[]]), track_from: dayString, letters_on_record: z.boolean(), authorisations_on_record: z.boolean(),
     }),
-  }, async ({ t, params, body, user }) => {
+  }, async ({ t, params, body: input, user }) => {
+    const body = { ...input, fees: can(user, 'fees') };
+    if (input.mapping.fee !== undefined && !body.fees) fail(403, 'You do not have permission to record fees. Leave the fee column out.');
     const imp = found(await t.one('select * from imports where id=$1 for update', [params.id]), 'Import not found');
     if (imp.result) fail(409, 'This file has already been imported');
     await activeStaff(t, [body.partner_id, body.manager_id]);

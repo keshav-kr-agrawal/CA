@@ -220,6 +220,7 @@ export function clientRoutes(app: FastifyInstance): void {
   route(app, 'POST', '/api/letters/:id', { can: 'edit_clients', body: z.object({ status: z.enum(['sent', 'signed']), on: dayString, signed_by_name: blank(text(160)), document_id: blank(uuid) }) }, async ({ t, params, body, user }) => {
     const l = found(await t.one('select * from engagement_letters where id=$1 for update', [params.id]), 'Letter not found');
     if (body.status === 'signed' && !body.signed_by_name) fail(422, 'Enter who signed for the client');
+    if (body.document_id) found(await t.one('select 1 from documents where id=$1 and client_group_id=$2', [body.document_id, l.client_group_id]), 'Document not found');
     await t.update('engagement_letters', l.id, body.status === 'sent' ? { status: 'sent', sent_on: body.on } : { status: 'signed', signed_on: body.on, signed_by_name: body.signed_by_name, recorded_by: user.id, document_id: body.document_id });
     return { sync: await syncGroup(t, l.client_group_id, 'Engagement letter signed') };
   });

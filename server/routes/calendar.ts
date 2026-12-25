@@ -5,8 +5,9 @@ import { fail, found } from '../errors.ts';
 import { ruleDefinition } from '../engine/rules.ts';
 import { syncFirm } from '../bulk.ts';
 import { STATE_NAMES } from '../domain/identifiers.ts';
-import { ENTITY_TYPES } from '../domain/clients.ts';
-import { dayString, route, text } from '../http.ts';
+import { ENTITY_TYPES, SERVICES } from '../domain/clients.ts';
+import { dayString, has, route, text } from '../http.ts';
+import { json } from '../db.ts';
 
 const LATEST = '(select max(version) from due_rules x where x.code = r.code)';
 
@@ -70,10 +71,29 @@ export function calendarRoutes(app: FastifyInstance): void {
   route(app, 'POST', '/api/calendar/sync', { can: 'due_dates' }, ({ t }) => syncFirm(t, {}, 'Checking every due date'));
 
   route(app, 'GET', '/api/templates', { office: true }, ({ t }) => t.q('select * from task_templates order by adhoc, title'));
+  // A firm's own kind of work: done on request, or coming round by itself like a statutory one.
+  const checklist = z.array(z.object({ label: text(200), required: z.boolean() })).max(40);
+  route(app, 'POST', '/api/templates', {
+    can: 'due_dates',
+    body: z.object({
+      title: text(160), checklist: checklist.default([]), estimate_minutes: z.number().int().min(0).max(100000).default(60), requires_signer: z.boolean().default(false),
+      repeat: z.object({ frequency: ruleDefinition.shape.frequency, due: ruleDefinition.shape.due, service: z.enum(SERVICES), chosen: z.boolean(), effective_from: dayString }).nullish(),
+    }),
+  }, async ({ t, body, user }) => {
+    if (body.repeat && !has(user, 'principal')) fail(403, 'Only an administrator can add work that repeats for every client');
+    if (await t.one('select 1 from task_templates where lower(title)=lower($1)', [body.title])) fail(409, 'There is already a type of work with this name');
+    const code = `OWN_${randomUUID().slice(0, 8).toUpperCase()}`;
+    await t.insert('task_templates', { id: randomUUID(), task_type: code, title: body.title, adhoc: !body.repeat, checklist: json(body.checklist), figures: json([]), estimate_minutes: body.estimate_minutes, requires_signer: body.requires_signer });
+    if (!body.repeat) return { code };
+    const { frequency, due, service, chosen, effective_from } = body.repeat;
+    await t.insert('due_rules', { id: randomUUID(), code, version: 1, name: body.title, obligation_type: code, service, portal: null, definition: { frequency, due, ...(chosen ? { chosen: true } : {}) }, effective_from,
+      source_note: "The firm's own work, not a statutory date.", active: true, created_by: user.id, confirmed_by: user.id, confirmed_at: new Date() });
+    return { code, ...(chosen ? { moved: 0 } : await syncFirm(t, { cause: 'rule', note: `New work: ${body.title}` }, `Adding ${body.title} to the calendar`)) };
+  });
   route(app, 'PATCH', '/api/templates/:id', {
     can: 'due_dates',
     body: z.object({
-      checklist: z.array(z.object({ label: text(200), required: z.boolean() })).max(40).optional(), estimate_minutes: z.number().int().min(0).max(100000).optional(), requires_signer: z.boolean().optional(),
+      checklist: checklist.optional(), estimate_minutes: z.number().int().min(0).max(100000).optional(), requires_signer: z.boolean().optional(),
     }),
   }, async ({ t, params, body }) => {
     const { checklist, ...rest } = body;

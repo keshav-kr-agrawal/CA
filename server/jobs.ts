@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { preAuth, tx, type Tx } from './db.ts';
 import { sha256 } from './crypto.ts';
-import { extractText, readDocument, setRetention } from './domain/documents.ts';
+import { readDocument, setRetention } from './domain/documents.ts';
 import { canEmail, chase, deliverEmail } from './domain/messages.ts';
 import { dailyCalendar, runBulk } from './bulk.ts';
+import { readFileApart } from './reading.ts';
 import * as storage from './storage.ts';
 
 const sys = (firmId: string, actor: string) => ({ firmId, system: true, actor });
@@ -22,6 +23,9 @@ export async function stopJobs(): Promise<void> {
   await Promise.all(running.values());
 }
 
+/** A firm can be suspended while its work is under way. */
+export const firmActive = async (t: Tx): Promise<boolean> => (await t.one('select status from firms'))?.status === 'active';
+
 /** Sends queued email one at a time. Each message is claimed first, so a crash cannot send it twice; tick() reports the ones left hanging. */
 export async function sendOutbox(firmId: string): Promise<number> {
   if (!canEmail()) return 0;
@@ -29,6 +33,7 @@ export async function sendOutbox(firmId: string): Promise<number> {
   for (;;) {
     if (stopping) return n;
     const m = await tx(sys(firmId, 'outbox'), async (t) => {
+      if (!(await firmActive(t))) return undefined;
       const row = await t.one(`select * from messages where status='to_send' and channel='email' order by created_at limit 1 for update skip locked`);
       if (row) await t.q(`update messages set status='sending', sent_at=now() where id=$1`, [row.id]);
       return row;
@@ -56,10 +61,12 @@ export async function indexDocuments(firmId: string): Promise<number> {
     let status = 'done';
     let body = '';
     try {
-      body = (await extractText(d.bytes, d.row.mime)).replaceAll('\0', '');
-      if (!body) status = 'none';
+      const text = await readFileApart<string>('text', d.bytes, d.row.mime);
+      body = (text ?? '').replaceAll('\0', '');
+      if (text === null) status = 'failed'; // damaged, password-protected, or built to never finish
+      else if (!body) status = 'none';
     } catch {
-      status = 'failed'; // damaged or password-protected
+      status = 'failed';
     }
     const save = (st: string, text: string) => tx(sys(firmId, 'text extraction'), async (t) => {
       if (text) await t.insert('document_text', { document_id: d.row.id, client_group_id: d.row.client_group_id, body: text });

@@ -27,9 +27,12 @@ export function registerRoutes(app: FastifyInstance): void {
     if (body.generated_on < body.signed_on) fail(422, 'A UDIN cannot be generated before the document is signed');
     if (body.generated_on > (await t.today())) fail(422, 'The generation date cannot be in the future');
     if (daysBetween(body.signed_on, body.generated_on) >= UDIN_WINDOW_DAYS) fail(422, `ICAI allows ${UDIN_WINDOW_DAYS} days from signing. The last day for this document was ${lastUdinDay(body.signed_on)}.`);
+    // The token used has to be this client's or one of the firm's own.
+    const token = body.dsc_id ? found(await t.one('select client_group_id from dsc_tokens where id=$1 and (client_group_id is null or client_group_id=$2)', [body.dsc_id, k.client_group_id]), 'Signature token not found') : null;
+    if (body.document_id) found(await t.one('select 1 from documents where id=$1 and client_group_id=$2', [body.document_id, k.client_group_id]), 'Document not found');
     const id = randomUUID();
     await t.insert('udins', { id, client_group_id: k.client_group_id, task_id: k.id, ...body });
-    if (body.dsc_id) await t.insert('dsc_log', { id: randomUUID(), client_group_id: (await t.one('select client_group_id from dsc_tokens where id=$1', [body.dsc_id]))?.client_group_id, token_id: body.dsc_id, action: 'used', user_id: user.id, task_id: k.id, note: `Signed ${body.document_type}` });
+    if (token) await t.insert('dsc_log', { id: randomUUID(), client_group_id: token.client_group_id, token_id: body.dsc_id, action: 'used', user_id: user.id, task_id: k.id, note: `Signed ${body.document_type}` });
     return { id };
   });
   route(app, 'POST', '/api/udins/:id/revoke', { can: 'approve_work' }, async ({ t, params }) => {

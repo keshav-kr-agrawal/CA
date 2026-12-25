@@ -167,13 +167,16 @@ function Filing({ d, api, today }: { d: any; api: (p: string) => string; today: 
   const [none, setNone] = useState(false);
   const w = d.item;
   const needsUdin = w.requires_udin && !d.udins.some((u: any) => !u.revoked_at);
+  const [ack, setAck] = useState('');
+  const [copyId, setCopyId] = useState('');
   if (!d.task.requires_filing) return <div className="next"><h2>Next: finish</h2>{needsUdin ? <p>Record the UDIN first.</p> : <ActionButton kind="main" run={() => send('POST', api('progress'), { to: 'closed' })} done="Closed">Close this work</ActionButton>}</div>;
   return (
     <div className="next" id="file"><h2>Next: file it, then record the proof</h2>
       {needsUdin && <p className="wait-text">Record the UDIN before the filing.</p>}
+      {!none && !ack && d.found_ack.map((a: any) => <div key={a.value} className="found"><p>Read from <DocLink d={a.document} />: <span className="mono">{a.around.split(a.value)[0]}<mark>{a.value}</mark>{a.around.split(a.value).slice(1).join(a.value)}</span></p><Button onClick={() => { setAck(a.value); setCopyId(a.document.id); }}>I checked it, use this number</Button></div>)}
       <Form submit="Record filing" done="Filing recorded" onSave={(v) => send('POST', api('file'), v)}>
-        <div className="cols">{!none && <Input label={ACK[d.template?.ack_type ?? 'OTHER']!} name="ack_value" required className="mono" autoComplete="off" />}<Input label="Filed on" name="filed_on" type="date" max={today} defaultValue={today} required /></div>
-        {none ? <Input label="Who filed it, and why is there no number?" name="staff_note" required hint="It will be shown as reported by staff, not as evidence." /> : <Select label="Filed copy" name="evidence_document_id" empty="Not attached" options={d.documents.filter((x: any) => !x.purged_at).map((x: any) => [x.id, x.filename])} />}
+        <div className="cols">{!none && <Input label={ACK[d.template?.ack_type ?? 'OTHER']!} name="ack_value" required className="mono" autoComplete="off" value={ack} onChange={(e) => setAck(e.target.value)} />}<Input label="Filed on" name="filed_on" type="date" max={today} defaultValue={today} required /></div>
+        {none ? <Input label="Who filed it, and why is there no number?" name="staff_note" required hint="It will be shown as reported by staff, not as evidence." /> : <Select label="Filed copy" name="evidence_document_id" value={copyId} onChange={(e) => setCopyId(e.target.value)} empty="Not attached" options={d.documents.filter((x: any) => !x.purged_at).map((x: any) => [x.id, x.filename])} />}
         <button type="button" className="link small" onClick={() => setNone(!none)}>{none ? 'I have the number' : 'There is no number'}</button>
       </Form>
     </div>

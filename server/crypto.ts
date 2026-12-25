@@ -19,6 +19,8 @@ export function open(key: Buffer, sealed: Buffer, aad: string): Buffer {
   return Buffer.concat([d.update(sealed.subarray(28)), d.final()]);
 }
 
+/** Seals the authenticator secrets of the people who run the platform; they belong to no firm. */
+export const operatorKey = sub('operator-totp');
 const wrapKey = sub('firm-key-wrap');
 export const newWrappedFirmKey = (firmId: string): Buffer => seal(wrapKey, randomBytes(32), firmId);
 export const unwrapFirmKey = (firmId: string, wrapped: Buffer): Buffer => open(wrapKey, wrapped, firmId);

@@ -108,7 +108,7 @@ export async function syncObligations(
         signer_id: tpl?.requires_signer && reviewer !== e.partner ? e.partner : null,
         status: 'not_started', priority: 0, estimate_minutes: tpl?.estimate_minutes ?? 60, due_on: d.internal_due, statutory_due: d.statutory_due,
         requires_udin: tpl?.requires_udin ?? false, requires_dsc: tpl?.requires_dsc ?? false, needs_verification: tpl?.needs_verification ?? false,
-        requires_filing: true, current_version: 0, created_at: new Date(), status_changed_at: new Date(),
+        requires_filing: tpl ? !!tpl.ack_type || !!d.rule.portal : true, current_version: 0, created_at: new Date(), status_changed_at: new Date(),
       });
       newItems.push(...checklistRows(tpl?.checklist ?? [], id, e.client_group_id, e.entity_type));
       result.tasksOpened++;
@@ -116,17 +116,19 @@ export async function syncObligations(
 
     for (const e of entities) {
       const eng = new Map((engagements.get(e.id) ?? []).map((g) => [g.type as string, g]));
+      // Work picked for a client by name needs a signed letter like any other, but not a particular service.
+      const engagement = (r: Rule) => eng.get(r.service) ?? (r.definition.chosen ? eng.values().next().value : undefined);
       const dues = computeDues({
         rules, entity: e, registrations: regs.get(e.id) ?? [], extensions, calendar,
         overrides: new Map((overrides.get(e.id) ?? []).map((o) => [o.rule_code, o])),
         from: addDays(e.track_from, -400), to: addDays(horizon, 400), // wide, so a moved date is still recognised
       }).filter((d) => {
-        const g = eng.get(d.rule.service);
+        const g = engagement(d.rule);
         return g && (!g.ends_on || d.period.start <= g.ends_on);
       });
       const have = new Map((existing.get(e.id) ?? []).map((o) => [`${o.obligation_type}|${o.period_key}|${o.registration_id ?? NONE}`, o]));
       const holdFor = (d: Due): string | null => {
-        const letter = eng.get(d.rule.service)?.letter_status;
+        const letter = engagement(d.rule)?.letter_status;
         if (letter !== 'signed' && letter !== 'on_record') return 'engagement letter is not signed';
         const p = d.rule.portal;
         if (p && !(auths.get(e.id) ?? []).some((a) => a.portal === p && (p !== 'gst' || a.registration_id === d.registration?.id)))
@@ -143,7 +145,7 @@ export async function syncObligations(
           if (d.statutory_due < e.track_from || d.statutory_due > horizon) continue;
           const id = randomUUID();
           newObligations.push({
-            id, client_group_id: e.client_group_id, entity_id: e.id, registration_id: d.registration?.id ?? null, engagement_id: eng.get(d.rule.service)!.id,
+            id, client_group_id: e.client_group_id, entity_id: e.id, registration_id: d.registration?.id ?? null, engagement_id: engagement(d.rule)!.id,
             rule_id: d.rule.id, rule_code: d.rule.code, obligation_type: d.rule.obligation_type, name: d.rule.name, portal: d.rule.portal,
             period_key: d.period.key, period_start: d.period.start, period_end: d.period.end,
             base_due: d.base_due, statutory_due: d.statutory_due, internal_due: d.internal_due, status: 'not_started', hold_reason: hold, created_at: new Date(),
