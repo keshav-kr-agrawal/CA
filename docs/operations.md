@@ -24,6 +24,14 @@ Open http://localhost:8080. The demo password is `demo practice 2026` for everyo
 
 The demo is made-up data and refuses to load in production.
 
+## Name and look
+
+"Miti" is a working name. **Before selling under any name, have it checked against the trademark register.** To change it, edit `server/brand.ts` and run `npm run build`: the front page, sign-in, browser tab, phone icon label and emails all follow. The mark is in `web/public/icon.svg` (with its PNG copies) and `web/src/brand.tsx`. The pictures on the front page and `share.png` are screenshots of the demo firm in `web/public`; take them again if the name or the screens change.
+
+Each firm adds its own logo, UPI ID and SAC under Settings, Firm. They appear on its invoices, letters and client pages.
+
+The privacy page at `/privacy` says what the software does. Have a lawyer read it, and write the terms of service, before taking paying firms.
+
 ## Put it on a server
 
 Use a server in India with Docker, an encrypted disk, and a domain name pointing at it. The certificate is set up automatically.
@@ -54,7 +62,7 @@ If you lose your phone, run the same command with `new-phone` at the end.
 
 Sign in at `https://YOUR-DOMAIN/platform`. A firm gets in one of two ways:
 
-- **It asks.** "Register your firm" on the sign-in page sends you a request. Nothing exists until you approve it. **Check first that the firm is real and that the person belongs to it**, for example by calling the number ICAI lists. Set `SIGNUP=off` to take the form away.
+- **It asks.** "Register your firm" on the front page sends you a request. Nothing exists until you approve it. **Check first that the firm is real and that the person belongs to it**, for example by calling the number ICAI lists. Set `SIGNUP=off` to take the form away.
 - **You add it** with "Add a firm".
 
 Either way its first administrator gets a link to choose a password. With email set up it is sent to them; otherwise the page shows it to you to pass on. That person then adds everyone else.
@@ -171,6 +179,7 @@ The restore refuses to run if there is anything in the target. The last command 
 | `HOSTING_REGION` | Shown to the firm as the place its data is stored |
 | `TRUST_PROXY` | `true` only behind your own web server, or the number of web servers in front of the app |
 | `SIGNUP` | `off` hides "Register your firm" |
+| `COMPANY_NAME`, `SUPPORT_EMAIL` | Who runs this and where to write for help. Shown on the front page, the privacy page and Help |
 | `CLAMAV_HOST` | The virus scanner, above |
 | `SECURITY_CONTACT` | Where someone who finds a security hole should write, as an email address. Shown at `/.well-known/security.txt` |
 | `SMTP_URL`, `MAIL_FROM`, `INBOUND_DOMAIN`, `INBOUND_SECRET` | Email, above |

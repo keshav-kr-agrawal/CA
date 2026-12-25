@@ -75,7 +75,7 @@ test('the client approves the figures through a link that shows nothing without 
   assert.ok(!wrong.body.includes('18000'));
   const seen = (await page(token, '', { check: check.toLowerCase() })).json();
   assert.ok(seen.figures.some((f: any) => f.value === 18000));
-  assert.deepEqual(Object.keys(seen).sort(), ['asked_by', 'contact', 'document', 'entity', 'figures', 'firm', 'note', 'period', 'phone', 'work']);
+  assert.deepEqual(Object.keys(seen).sort(), ['asked_by', 'contact', 'document', 'entity', 'figures', 'firm', 'logo', 'note', 'period', 'phone', 'work']);
   assert.equal((await page(token, '/answer', { check, answer: 'changes', name: 'Asha' })).statusCode, 422);
   assert.equal((await page(token, '/answer', { check: '00000', answer: 'approved', name: 'Asha' })).statusCode, 403);
   assert.equal((await page(token, '/answer', { check, answer: 'approved', name: 'Asha Rao' }, '10.7.7.7')).statusCode, 200);

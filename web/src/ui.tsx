@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ApiError, call, codeBox, useData, useDebounced, useUpload } from './api.ts';
 import { size } from './format.ts';
+import { PRODUCT } from './brand.tsx';
+import { X } from 'lucide-react';
 
 export interface Me {
   mine: { mfa_enrolled: boolean; digest: boolean; email: string; recovery_left: number };
@@ -69,7 +71,7 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
   useEffect(() => { if (!ref.current!.open) ref.current!.showModal(); }, []);
   return (
     <dialog ref={ref} className={wide ? 'wide' : ''} onClose={onClose} onMouseDown={(e) => e.target === ref.current && onClose()}>
-      <div className="dialog-in"><header><h2>{title}</h2><button type="button" className="x" aria-label="Close" onClick={onClose}>×</button></header>{children}</div>
+      <div className="dialog-in"><header><h2>{title}</h2><button type="button" className="x" aria-label="Close" onClick={onClose}><X className="i" /></button></header>{children}</div>
     </dialog>
   );
 }
@@ -196,11 +198,22 @@ export function Status({ w }: { w: any }) {
 }
 export const Mono = ({ children }: { children: ReactNode }) => <span className="mono">{children}</span>;
 export const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>;
+/** The shape of what is coming. Appears only if the wait is long enough to notice. */
+export function Bones({ rows = 7 }: { rows?: number }) {
+  const [show, set] = useState(false);
+  useEffect(() => { const t = setTimeout(() => set(true), 180); return () => clearTimeout(t); }, []);
+  return <div className="bones" role="status" aria-label="Loading">{show && Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
+}
+/** A person, recognisable at a glance down a long column. */
+export function Who({ name }: { name: string | null | undefined }) {
+  if (!name) return <span className="muted">Nobody yet</span>;
+  return <span className="who"><span className="initials" aria-hidden="true">{name.split(' ').filter(Boolean).map((x) => x[0]).slice(0, 2).join('')}</span>{name}</span>;
+}
 export function Loading({ of }: { of: { data: unknown; error?: string } }) {
-  return of.error ? <p className="error" role="alert">{of.error}</p> : <p className="empty">Loading…</p>;
+  return of.error ? <p className="error" role="alert">{of.error}</p> : <Bones />;
 }
 export function Page({ title, note, actions, children }: { title: ReactNode; note?: ReactNode; actions?: ReactNode; children: ReactNode }) {
-  useEffect(() => { if (typeof title === 'string') document.title = title; }, [title]);
+  useEffect(() => { if (typeof title === 'string') document.title = `${title} · ${PRODUCT}`; }, [title]);
   return <main><div className="page-head"><div><h1>{title}</h1>{note && <p className="note">{note}</p>}</div>{actions && <div className="page-actions">{actions}</div>}</div>{children}</main>;
 }
 export function Section({ title, actions, children }: { title: ReactNode; actions?: ReactNode; children: ReactNode }) {

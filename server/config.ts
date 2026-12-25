@@ -36,6 +36,9 @@ export const config = {
   clamav: env.CLAMAV_HOST ?? '',
   /** Where to report a security problem: an email address or a web page. Shown at /.well-known/security.txt. */
   securityContact: env.SECURITY_CONTACT ?? '',
+  /** Who runs this platform, and where people write for help. Shown on the front page, the privacy page and under Help. */
+  company: env.COMPANY_NAME ?? '',
+  support: env.SUPPORT_EMAIL ?? '',
   hostingRegion: env.HOSTING_REGION ?? 'not stated',
   maxFileBytes: 60 * 1024 * 1024,
 };

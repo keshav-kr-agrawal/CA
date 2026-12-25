@@ -42,7 +42,7 @@ test('a client opens the link on a phone, sees only what is asked, and uploads w
 
   const phone = new Client();
   const page = await phone.get(`/api/public/${token}`);
-  assert.deepEqual(Object.keys(page).sort(), ['client', 'firm', 'items', 'phone']);
+  assert.deepEqual(Object.keys(page).sort(), ['client', 'firm', 'items', 'logo', 'phone']);
   assert.deepEqual(Object.keys(page.items[0]).sort(), ['entity', 'id', 'label', 'needed_by', 'period', 'registration', 'rejected_reason', 'state', 'work']);
   assert.ok((await F.as.manager!.get(`/api/clients/${c.id}`)).messages[0].read_at); // opening the link counts as read
 

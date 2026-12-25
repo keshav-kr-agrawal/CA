@@ -14,6 +14,7 @@ import { tx, type Tx } from '../db.ts';
 import { saveCheck } from '../jobs.ts';
 import { admins, tell } from '../tell.ts';
 import { csv } from './billing.ts';
+import { imageType, logo } from '../logo.ts';
 import { DOCUMENTS_A_DAY } from './documents.ts';
 
 const ADMIN: Role[] = ['principal'];
@@ -101,7 +102,7 @@ export function adminRoutes(app: FastifyInstance): void {
 
   route(app, 'GET', '/api/firm', { roles: ADMIN }, async ({ t }) => {
     const { data_key_wrapped: _k, ...firm } = (await t.one('select * from firms'))!;
-    return { firm, region: config.hostingRegion, notices: await t.q('select n.*, u.name published_by_name from privacy_notices n join users u on u.id = n.published_by order by version desc'),
+    return { firm, logo: await logo(t), region: config.hostingRegion, notices: await t.q('select n.*, u.name published_by_name from privacy_notices n join users u on u.id = n.published_by order by version desc'),
       jobs: await t.q('select job, day, finished_at, result from job_runs order by day desc, job limit 30') };
   });
   route(app, 'PATCH', '/api/firm', {
@@ -114,6 +115,7 @@ export function adminRoutes(app: FastifyInstance): void {
         chase: z.object({ enabled: z.boolean(), every_days: z.number().int().min(1).max(60), max_reminders: z.number().int().min(1).max(30) }).optional(),
         retention: z.object({ audit_years: z.number().int().min(7).max(30), gst_months: z.number().int().min(72).max(360), income_tax_years: z.number().int().min(6).max(30), confirmed_by: z.string().max(120).optional() }).optional(),
         contact_phone: z.string().max(30).optional(), bank_details: z.string().max(500).optional(),
+        upi_id: z.string().trim().regex(/^([\w.-]{2,}@[a-zA-Z]{2,})?$/, 'A UPI ID looks like name@bank').optional(), sac: z.string().trim().regex(/^(\d{4}|\d{6})?$/, 'A SAC has 4 or 6 digits').optional(), setup_done: z.boolean().optional(),
       }),
     }).partial(),
   }, async ({ t, body, req }) => {
@@ -121,11 +123,20 @@ export function adminRoutes(app: FastifyInstance): void {
     const now = (await t.one('select mfa_required, restrict_partners, front_desk_sees_all, settings from firms'))!;
     const s = body.settings;
     if ((['mfa_required', 'restrict_partners', 'front_desk_sees_all'] as const).some((k) => body[k] !== undefined && body[k] !== now[k])
-      || (s?.bank_details !== undefined && s.bank_details !== (now.settings.bank_details ?? '')) || s?.templates) needFresh(req);
+      || (s?.bank_details !== undefined && s.bank_details !== (now.settings.bank_details ?? '')) || (s?.upi_id !== undefined && s.upi_id !== (now.settings.upi_id ?? '')) || s?.templates) needFresh(req);
     if (body.mfa_required === false && config.production) fail(409, 'Two-step sign-in cannot be turned off');
     const { settings, ...rest } = body;
     await t.update('firms', t.ctx.firmId, rest);
     if (settings) await t.q('update firms set settings = settings || $2::jsonb where id=$1', [t.ctx.firmId, JSON.stringify(settings)]);
+  });
+
+  route(app, 'POST', '/api/firm/logo', { roles: ADMIN, body: z.object({ image: z.string().max(280_000).nullable() }) }, async ({ t, body }) => {
+    await t.event(body.image ? 'logo_changed' : 'logo_removed', 'firms', t.ctx.firmId, null);
+    if (!body.image) return void (await t.q('delete from firm_logos where firm_id=$1', [t.ctx.firmId]));
+    const image = Buffer.from(body.image, 'base64');
+    const mime = imageType(image) ?? fail(415, 'Use a PNG or JPEG picture');
+    if (image.length > 200_000) fail(413, 'That picture is too large');
+    await t.q('insert into firm_logos (firm_id, mime, image) values ($1,$2,$3) on conflict (firm_id) do update set mime=excluded.mime, image=excluded.image, updated_at=now()', [t.ctx.firmId, mime, image]);
   });
 
   // ---- how safe the firm is, on one page

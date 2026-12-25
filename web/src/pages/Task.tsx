@@ -35,6 +35,7 @@ export function TaskPage({ id }: { id: string }) {
       actions={<><Status w={w} />{can.assign && w.is_open && <Button onClick={() => setAssigning(true)}>Assign</Button>}{open && mine && w.status !== 'blocked' && <Button onClick={() => setBlocking(true)}>Blocked</Button>}</>}>
       {w.status === 'blocked' && <div className="banner risk"><b>Blocked:</b> {w.blocked_reason} {mine && <Button kind="quiet" onClick={progress({ to: 'in_progress' }, 'Unblocked')}>It is unblocked</Button>}</div>}
       {open && lastReturn && lastReturn.version === w.current_version && <div className="banner"><b>{lastReturn.reviewer_name} sent version {lastReturn.version} back:</b> <span style={{ whiteSpace: 'pre-wrap' }}>{lastReturn.comments}</span></div>}
+      {w.status !== 'cancelled' && <Track d={d} />}
       <div className="split">
         <div>
           {w.status === 'not_started' && mine && <div className="next"><h2>Next: start the work</h2><Button kind="main" onClick={progress({ to: 'in_progress' }, 'Started')}>Start</Button></div>}
@@ -83,6 +84,24 @@ export function TaskPage({ id }: { id: string }) {
       {assigning && <AssignDialog tasks={[w]} onClose={() => setAssigning(false)} />}
     </Page>
   );
+}
+
+/** Where this work has got to, and who took it there. */
+function Track({ d }: { d: any }) {
+  const { item: w, checklist, versions, reviews, filing } = d;
+  const last = versions.at(-1);
+  const ok = reviews.filter((x: any) => x.action === 'approved').at(-1);
+  const need = checklist.filter((c: any) => c.required && !['received', 'waived'].includes(c.state)).length;
+  const past = ['approved', 'filed', 'verified', 'closed'].includes(w.status);
+  const steps: [string, string, boolean, boolean?][] = [
+    ['Documents', need ? `${need} missing` : checklist.length ? 'All in' : 'None needed', !need || past],
+    ['Prepared', last && w.status !== 'in_progress' ? last.submitted_by_name : '', past || w.status === 'in_review'],
+    ['Reviewed', past ? (ok?.reviewer_name ?? '') : w.status === 'in_review' ? (w.review_stage === 'sign' ? w.signer : w.reviewer) ?? '' : '', past],
+    ['Filed', filing ? day(filing.filed_on) : '', !!filing],
+    ...(w.needs_verification || w.verification_status ? [['Verified', '', ['verified', 'closed'].includes(w.status)] as [string, string, boolean]] : []),
+  ];
+  const here = steps.findIndex((s) => !s[2]);
+  return <ol className="track" aria-label="Progress">{steps.map(([name, who, done], i) => <li key={name} className={done && (here < 0 || i < here) ? 'past' : i === here ? 'here' : ''} aria-current={i === here ? 'step' : undefined}><b>{name}</b>{who}</li>)}</ol>;
 }
 
 function Item({ c, d, can, open }: { c: any; d: any; can: any; open: boolean }) {

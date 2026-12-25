@@ -65,7 +65,8 @@ const ask = (over = {}) => ({ firm_name: 'Nair & Associates', state: 'Kerala', a
 
 test('a firm asks to join, an operator approves it, and its administrator can start', async () => {
   const visitor = new Client();
-  assert.deepEqual(await visitor.get('/api/public'), { signup: true, reset: false });
+  const about = await visitor.get('/api/public');
+  assert.deepEqual([about.signup, about.reset], [true, false]);
   await visitor.post('/api/register', ask());
   await visitor.post('/api/register', ask()); // twice is still one request
   assert.equal((await visitor.call('POST', '/api/register', ask({ admin_email: 'nope' }))).status, 422);

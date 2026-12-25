@@ -10,6 +10,8 @@ x-app: &app
   INBOUND_SECRET: "${INBOUND_SECRET:-}"
   TRUST_PROXY: "true"
   SIGNUP: "${SIGNUP:-on}"
+  COMPANY_NAME: "${COMPANY_NAME:-}"
+  SUPPORT_EMAIL: "${SUPPORT_EMAIL:-}"
   CLAMAV_HOST: "${CLAMAV_HOST:-}"
   SECURITY_CONTACT: "${SECURITY_CONTACT:-}"
 # If someone broke into a container they would find nothing to write to, no way to become root, and no more of the machine than it needs.

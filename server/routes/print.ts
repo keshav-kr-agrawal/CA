@@ -1,7 +1,10 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { intakeDetails } from '../domain/clients.ts';
+import QRCode from 'qrcode';
 import { found } from '../errors.ts';
 import { can, route } from '../http.ts';
+import { logo } from '../logo.ts';
+import { rupeesInWords } from '../words.ts';
 import { rupees } from './billing.ts';
 
 /** Printable pages. Everything interpolated goes through the h`` tag, which escapes it. */
@@ -22,14 +25,15 @@ const SERVICE: Record<string, string> = {
 };
 const BASIS: Record<string, string> = { annual: 'per year', quarterly: 'per quarter', monthly: 'per month', per_filing: 'per filing', hourly: 'per hour', one_time: 'one time' };
 
-function page(reply: FastifyReply, title: string, firm: any, body: Html) {
-  return reply.header('content-type', 'text/html; charset=utf-8').header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'").send(h`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>
-    body{font:15px/1.55 system-ui,sans-serif;color:#14202e;max-width:44rem;margin:2.5rem auto;padding:0 1.5rem}h1{font-size:1.4rem;margin:2rem 0 1rem}h2{font-size:1rem;margin:1.6rem 0 .3rem}
-    header{border-bottom:2px solid #14202e;padding-bottom:.8rem}header strong{font-size:1.15rem}table{width:100%;border-collapse:collapse;margin:1rem 0}td,th{padding:.45rem .3rem;border-bottom:1px solid #ccd3db;text-align:left;vertical-align:top}
-    .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.two{display:grid;grid-template-columns:1fr 1fr;gap:2rem}.sig{margin-top:4rem;display:grid;grid-template-columns:1fr 1fr;gap:3rem}.sig div{border-top:1px solid #14202e;padding-top:.4rem}
-    .note{color:#55606d;font-size:.88rem}@media print{body{margin:0;max-width:none}.screen{display:none}}</style>
+async function page(reply: FastifyReply, title: string, firm: any, mark: string | null, body: Html) {
+  return reply.header('content-type', 'text/html; charset=utf-8').header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:").send(h`<!doctype html><html lang="en-IN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>
+    @page{size:A4;margin:16mm 15mm}body{font:14.5px/1.55 "IBM Plex Sans","Segoe UI",system-ui,sans-serif;color:#16211c;max-width:46rem;margin:2.5rem auto;padding:0 1.5rem;-webkit-print-color-adjust:exact;print-color-adjust:exact}h1{font-size:1.55rem;letter-spacing:-.01em;margin:0}h2{font-size:.95rem;margin:1.6rem 0 .3rem}p{margin:.5rem 0}
+    header{display:flex;gap:1.1rem;align-items:center;border-bottom:1px solid #16211c;padding-bottom:1.1rem;margin-bottom:1.8rem}header img{max-height:62px;max-width:170px}header strong{font-size:1.2rem;letter-spacing:-.01em}table{width:100%;border-collapse:collapse;margin:1.2rem 0}td,th{padding:.55rem .5rem;border-bottom:1px solid #d9dfd9;text-align:left;vertical-align:top}th{font-size:.82rem;font-weight:600;color:#56635b}
+    thead th{border-bottom:1px solid #16211c}.total td{font-weight:700;font-size:1.08rem;border-top:1px solid #16211c;border-bottom:0;background:#eff2ee}td:first-child,th:first-child{padding-left:.6rem}td:last-child,th:last-child{padding-right:.6rem}.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.two{display:grid;grid-template-columns:1.25fr 1fr;gap:2rem}.k{color:#56635b;font-size:.82rem}dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1.2rem;margin:0}dt{color:#56635b}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+    .pay{display:flex;gap:1.4rem;align-items:center;justify-content:space-between;margin-top:1.6rem;break-inside:avoid}.pay img{width:112px;height:112px}.pay figure{margin:0;text-align:center;font-size:.8rem;color:#56635b}.sig{margin-top:4.5rem;display:grid;grid-template-columns:1fr 1fr;gap:3rem;break-inside:avoid}.sig div{border-top:1px solid #16211c;padding-top:.4rem}.stamp{display:inline-block;border:2px solid #b3261e;color:#b3261e;border-radius:5px;padding:.1rem .6rem;font-weight:700;margin-left:.6rem;font-size:.9rem;vertical-align:middle}
+    .note{color:#56635b;font-size:.87rem}@media print{body{margin:0;padding:0;max-width:none}.screen{display:none}}</style>
     <p class="note screen">Use your browser's Print to save this as a PDF.</p>
-    <header><strong>${firm.legal_name}</strong><br>Chartered Accountants${firm.frn ? h` · Firm registration no. ${firm.frn}` : ''}<br><span class="note">${lines(firm.address)}${firm.gstin ? h` · GSTIN ${firm.gstin}` : ''}</span></header>${body}</html>`.s);
+    <header>${mark ? h`<img src="${mark}" alt="">` : ''}<div><strong>${firm.legal_name}</strong><br>Chartered Accountants${firm.frn ? h` · Firm registration no. ${firm.frn}` : ''}<br><span class="note">${lines(firm.address)}${firm.gstin ? h` · GSTIN ${firm.gstin}` : ''}${firm.settings.contact_phone ? h` · ${firm.settings.contact_phone}` : ''}</span></div></header>${body}</html>`.s);
 }
 
 export function printRoutes(app: FastifyInstance): void {
@@ -37,13 +41,19 @@ export function printRoutes(app: FastifyInstance): void {
     const i = found(await t.one('select i.*, e.legal_name, e.address, e.pan from invoices i join entities e on e.id = i.entity_id where i.id=$1', [params.id]), 'Invoice not found');
     const firm = (await t.one('select * from firms'))!;
     const taxes = [['CGST 9%', i.cgst_paise], ['SGST 9%', i.sgst_paise], ['IGST 18%', i.igst_paise]].filter(([, v]) => v);
-    return () => page(reply, i.number ?? 'Draft invoice', firm, h`<h1>${i.status === 'draft' ? 'Draft invoice' : i.status === 'cancelled' ? 'Cancelled invoice' : firm.gstin ? 'Tax invoice' : 'Invoice'}</h1>
-      <div class="two"><div><strong>${i.legal_name}</strong><br>${lines(i.address)}${i.recipient_gstin ? h`<br>GSTIN ${i.recipient_gstin}` : ''}</div>
-      <div>${i.number && i.status !== 'draft' ? h`Invoice no. <strong>${i.number}</strong><br>` : ''}Date ${longDate(i.issued_on)}<br>Due ${longDate(i.due_on)}<br>Place of supply ${i.place_of_supply}</div></div>
-      <table><tr><th>Service</th><th>SAC</th><th class="n">Amount (Rs)</th></tr>${i.lines.map((l: any) => h`<tr><td>${l.description}</td><td>9982</td><td class="n">${rupees(l.amount_paise)}</td></tr>`)}
-      <tr><td colspan="2">Taxable value</td><td class="n">${rupees(i.taxable_paise)}</td></tr>${taxes.map(([n, v]) => h`<tr><td colspan="2">${n}</td><td class="n">${rupees(v as number)}</td></tr>`)}
-      <tr><th colspan="2">Total</th><th class="n">${rupees(i.total_paise)}</th></tr></table>
-      ${firm.settings.bank_details ? h`<h2>Payment</h2><p>${lines(firm.settings.bank_details)}</p>` : ''}<p class="note">Reverse charge: no. SAC 9982 covers legal and accounting services; use the 6-digit code if your turnover requires it.</p><div class="sig"><span></span><div>For ${firm.legal_name}</div></div>`);
+    const mark = await logo(t);
+    const paid = (await t.one('select coalesce(sum(amount_paise + tds_paise),0)::bigint n from receipts where invoice_id=$1', [i.id]))!.n;
+    const owed = Number(i.total_paise) - Number(paid);
+    const { upi_id: upi, bank_details: bank } = firm.settings;
+    // Any UPI app reads this and fills in who, how much and which invoice.
+    const qr = upi && i.status === 'sent' && owed > 0 ? await QRCode.toDataURL(`upi://pay?${new URLSearchParams({ pa: upi, pn: firm.legal_name, am: (owed / 100).toFixed(2), cu: 'INR', tn: `Invoice ${i.number}` }).toString().replaceAll('+', '%20')}`, { margin: 0, width: 336 }) : null;
+    const sac = firm.settings.sac || '9982';
+    return () => page(reply, i.number ?? 'Draft invoice', firm, mark, h`<div class="two"><div><h1>${firm.gstin ? 'Tax invoice' : 'Invoice'}${i.status === 'draft' ? h`<span class="stamp">Draft</span>` : i.status === 'cancelled' ? h`<span class="stamp">Cancelled</span>` : ''}</h1><p><span class="k">To</span><br><strong>${i.legal_name}</strong><br>${lines(i.address)}${i.recipient_gstin ? h`<br>GSTIN ${i.recipient_gstin}` : ''}</p></div>
+      <dl>${i.number && i.status !== 'draft' ? h`<dt>Invoice no.</dt><dd><strong>${i.number}</strong></dd>` : ''}<dt>Date</dt><dd>${longDate(i.issued_on)}</dd><dt>Due</dt><dd>${longDate(i.due_on)}</dd><dt>Place of supply</dt><dd>${i.place_of_supply}</dd>${firm.gstin ? h`<dt>Reverse charge</dt><dd>No</dd>` : ''}</dl></div>
+      <table><thead><tr><th>Service</th><th>SAC</th><th class="n">Amount (₹)</th></tr></thead><tbody>${i.lines.map((l: any) => h`<tr><td>${l.description}</td><td>${sac}</td><td class="n">${rupees(l.amount_paise)}</td></tr>`)}
+      ${taxes.length ? h`<tr><td colspan="2">Taxable value</td><td class="n">${rupees(i.taxable_paise)}</td></tr>` : ''}${taxes.map(([n, v]) => h`<tr><td colspan="2">${n}</td><td class="n">${rupees(v as number)}</td></tr>`)}
+      <tr class="total"><td colspan="2">Total</td><td class="n">₹${rupees(i.total_paise)}</td></tr></tbody></table><p>${rupeesInWords(Number(i.total_paise))}</p>${Number(paid) > 0 && i.status === 'sent' ? h`<p>Received ₹${rupees(Number(paid))}. <strong>Balance ₹${rupees(owed)}.</strong></p>` : ''}
+      ${bank || qr ? h`<div class="pay"><div>${bank ? h`<h2>Pay by bank transfer</h2><p>${lines(bank)}</p>` : ''}${upi ? h`<p>UPI: ${upi}</p>` : ''}</div>${qr ? h`<figure><img src="${qr}" alt="UPI payment code"><br>Scan with any UPI app</figure>` : ''}</div>` : ''}<div class="sig"><span></span><div>For ${firm.legal_name}<br><span class="note">Authorised signatory</span></div></div>`);
   });
 
   route(app, 'GET', '/print/proposal/:id', { can: 'add_clients' }, async ({ t, params, reply, user }) => {
@@ -51,7 +61,8 @@ export function printRoutes(app: FastifyInstance): void {
     const d = intakeDetails.parse(i.details);
     const firm = (await t.one('select * from firms'))!;
     const today = await t.today();
-    return () => page(reply, `Proposal for ${i.name}`, firm, h`<h1>Proposal for ${i.name}</h1><p>${longDate(today)}</p><p>Thank you for speaking with us. This is what we discussed and what it would cost.</p>
+    const mark = await logo(t);
+    return () => page(reply, `Proposal for ${i.name}`, firm, mark, h`<h1>Proposal for ${i.name}</h1><p>${longDate(today)}</p><p>Thank you for speaking with us. This is what we discussed and what it would cost.</p>
       <h2>Work included</h2><table>${d.entities.map((e) => h`<tr><td><strong>${e.legal_name}</strong></td><td>${e.services.map((s, n) => h`${n ? new Html('<br>') : ''}${SERVICE[s]}`)}</td></tr>`)}</table>${d.scope_note ? h`<p>${lines(d.scope_note)}</p>` : ''}
       <h2>Fee</h2><p>${!can(user, 'fees') ? 'To be added by someone who may see fees.' : i.quoted_fee_paise !== null ? h`<strong>Rs ${rupees(i.quoted_fee_paise)}</strong> ${BASIS[i.fee_basis] ?? ''}${firm.gstin ? ', plus GST' : ''}.` : 'To be agreed.'}</p><p>Work outside this list, such as replying to a notice or a new registration, is quoted separately before we start.</p>
       ${d.documents_promised ? h`<h2>What we need from you to begin</h2><p>${lines(d.documents_promised)}</p>` : ''}<div class="sig"><span></span><div>${i.partner}<br>${firm.legal_name}</div></div>`);
@@ -64,7 +75,8 @@ export function printRoutes(app: FastifyInstance): void {
     const fees = await t.q('select * from fee_arrangements where client_group_id=$1 and ends_on is null', [l.client_group_id]);
     const attest = scope.some((s) => s.services.some((x: string) => ['statutory_audit', 'tax_audit', 'certification'].includes(x)));
     const today = await t.today();
-    return () => page(reply, `Engagement letter, ${l.client}`, firm, h`<h1>Engagement letter</h1><p>${longDate(today)}</p><p>To: <strong>${l.client}</strong></p><p class="note">Draft for the partner to review before it is sent.</p>
+    const mark = await logo(t);
+    return () => page(reply, `Engagement letter, ${l.client}`, firm, mark, h`<h1>Engagement letter</h1><p>${longDate(today)}</p><p>To: <strong>${l.client}</strong></p><p class="note">Draft for the partner to review before it is sent.</p>
       <h2>1. What we will do</h2><table>${scope.map((s) => h`<tr><td><strong>${s.legal_name}</strong></td><td>${s.services.map((x: string, n: number) => h`${n ? new Html('<br>') : ''}${SERVICE[x]}`)}</td></tr>`)}</table>
       ${attest ? h`<p class="note">Audit and certification work needs its own engagement letter with the wording required by SA 210. This letter does not replace it.</p>` : ''}
       <h2>2. What we need from you</h2><p>Complete and correct records, sent by the internal dates we give you. Returns are prepared from what you provide, and you remain responsible for it.</p><p>Some steps need you personally: one-time codes for GST returns and income tax verification, and your digital signature. We cannot file without them.</p>

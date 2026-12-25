@@ -1,3 +1,4 @@
+import { logo } from '../logo.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -74,7 +75,7 @@ export function approvalRoutes(app: FastifyInstance): void {
   };
   app.post('/api/approve/:token', (req) => opened(req, async (t, a) => {
     const d = a.document_id ? await t.one('select filename, mime, size from documents where id=$1 and purged_at is null', [a.document_id]) : null;
-    return { firm: a.firm, phone: a.phone, entity: a.entity, work: a.work, period: a.period_key, contact: a.contact, asked_by: a.asked_name, figures: a.shown, note: a.note, document: d ?? null };
+    return { firm: a.firm, logo: await logo(t), phone: a.phone, entity: a.entity, work: a.work, period: a.period_key, contact: a.contact, asked_by: a.asked_name, figures: a.shown, note: a.note, document: d ?? null };
   }));
   app.post('/api/approve/:token/file', async (req, reply) => {
     const f = await opened(req, async (t, a) => {

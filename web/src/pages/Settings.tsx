@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import { call, refresh, send, useData } from '../api.ts';
 import { day, plural, SERVICE, STATES, time, words } from '../format.ts';
-import { ActionButton, Button, Check, ClientPick, copy, count, Dialog, Download, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Text, useCan, useMe } from '../ui.tsx';
+import { act, ActionButton, Button, Check, ClientPick, copy, count, Dialog, Download, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Text, useCan, useMe } from '../ui.tsx';
 import { RecoveryCodes } from './SignIn.tsx';
 
 const ROLES: Record<string, [string, string]> = { principal: ['Admin', 'Full access to every client and every setting. A firm can have as many as it needs.'], partner: ['CA / Partner', 'Sees only their own clients, with fees and sign-offs.'], manager: ['Manager', 'Sees only the clients they run. Assigns and reviews. No fees.'], article: ['Article assistant', 'Sees only the work assigned to them.'], admin: ['Front desk', 'Sees all clients for documents, billing and DSC.'] };
 
 export function Settings() {
   const can = useCan();
-  const [tab, setTab] = useState(can.admin ? 'people' : 'me');
+  const [tab, setTab] = useState(new URLSearchParams(location.search).get('tab') ?? (can.admin ? 'people' : 'me'));
   const tabs: [string, string][] = [...(can.admin ? ([['people', 'People'], ['firm', 'Firm'], ['messages', 'Messages'], ['security', 'Security'], ['data', 'Data protection'], ['audit', 'Audit log']] as [string, string][]) : []), ...(can.dates ? ([['work', 'Types of work']] as [string, string][]) : []), ['me', 'My sign-in']];
   return <Page title={can.admin ? 'Settings' : 'My account'}><div className="tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>)}</div>
     {tab === 'people' && <People />}{tab === 'firm' && <Firm />}{tab === 'messages' && <Messages />}{tab === 'security' && <Security />}{tab === 'data' && <Data />}{tab === 'audit' && <Audit />}{tab === 'work' && <Types />}{tab === 'me' && <Mine />}</Page>;
@@ -37,7 +37,7 @@ function People() {
   if (!r.data) return <Loading of={r} />;
   return <><Section title="People" actions={<Popup wide label="Add person" title="Add a person" kind="main">{(close) => <Form after={close} onSave={async (v) => { const x = await send('POST', '/api/users', userBody(v)); setLink({ name: v.name, url: x.setup_link }); }}><UserFields /></Form>}</Popup>}>
     <p className="note">Admins have full access. Everyone else has the limits of their role, and an admin can switch any permission on or off for one person.</p><div className="scroll"><table className="stack"><thead><tr><th>Name</th><th>Roles and changes</th><th>Sign-in</th><th></th></tr></thead><tbody>{r.data.map((u: any) => <tr key={u.id}><td><b>{u.name}</b><div className="small muted">{u.designation} {u.email}</div></td><td>{u.roles.map((x: string) => ROLES[x]![0]).join(', ')}{u.status === 'active' && !u.roles.includes('principal') && changes(u).map((k) => <div key={k} className="small muted">{u.overrides[k] ? 'Also: ' : 'Not: '}{labels[k]?.toLowerCase()}</div>)}</td><td className="small">{u.status === 'left' ? `Left ${day(u.left_on, true)}` : !u.has_password ? <span className="wait-text">Has not set a password</span> : <>{u.mfa_enrolled ? 'Two-step on' : <span className="wait-text">Two-step not set up</span>}{u.last_login_at && <div className="muted">last {time(u.last_login_at)}</div>}</>}</td>
-      <td>{u.status === 'active' && <span className="row"><Popup wide label="Edit" title={u.name}>{(close) => <Form after={close} done="Saved" onSave={(v) => send('PATCH', `/api/users/${u.id}`, userBody(v))}><UserFields u={u} /></Form>}</Popup><Popup label="Reset" title={`Reset sign-in for ${u.name}`}>{(close) => <Form submit="Sign out everywhere and get a link" after={close} onSave={async (v) => { const x = await send('POST', `/api/users/${u.id}/reset`, v); setLink({ name: u.name, url: x.setup_link }); }}><Check name="authenticator" label="They have lost their authenticator too" hint="Make sure it is really them before ticking this" /></Form>}</Popup>{u.id !== user.id && <Popup label="Left the firm" title={`${u.name} has left`} kind="quiet">{(close) => <Form submit="End access now" kind="danger" after={close} done={(x) => `Access ended. ${x.tasks_moved} tasks and ${x.tokens_moved} DSC tokens moved.`} onSave={(v) => send('POST', `/api/users/${u.id}/leave`, v)}><p>They are signed out at once. Their open work, clients and tokens go to one person, who can pass them on. Everything they did stays on record.</p><Person label="Hand over to" name="hand_to" required /></Form>}</Popup>}</span>}</td></tr>)}</tbody></table></div></Section>
+      <td>{u.status === 'active' && <span className="row"><Popup wide label="Edit" title={u.name}>{(close) => <Form after={close} done="Saved" onSave={(v) => send('PATCH', `/api/users/${u.id}`, userBody(v))}><UserFields u={u} /></Form>}</Popup><Popup label="Reset" title={`Reset sign-in for ${u.name}`}>{(close) => <Form submit="Sign out everywhere and get a link" after={close} onSave={async (v) => { const x = await send('POST', `/api/users/${u.id}/reset`, v); setLink({ name: u.name, url: x.setup_link }); }}><Check name="authenticator" label="They have lost their authenticator too" hint="Make sure it is really them before ticking this" /></Form>}</Popup>{u.id !== user.id && <Popup label="Mark as left" title={`${u.name} has left`} kind="quiet">{(close) => <Form submit="End access now" kind="danger" after={close} done={(x) => `Access ended. ${x.tasks_moved} tasks and ${x.tokens_moved} DSC tokens moved.`} onSave={(v) => send('POST', `/api/users/${u.id}/leave`, v)}><p>They are signed out at once. Their open work, clients and tokens go to one person, who can pass them on. Everything they did stays on record.</p><Person label="Hand over to" name="hand_to" required /></Form>}</Popup>}</span>}</td></tr>)}</tbody></table></div></Section>
     {link && <Dialog title={`Send this to ${link.name}`} onClose={() => setLink(null)}><p>They choose a password with this link. It works once and expires in 72 hours. Send it to them privately.</p><p className="message mono small">{link.url}</p><div className="actions"><Button kind="main" onClick={() => copy(link.url)}>Copy</Button></div></Dialog>}</>;
 }
 
@@ -45,12 +45,28 @@ function Firm() {
   const r = useData('/api/firm');
   if (!r.data) return <Loading of={r} />;
   const f = r.data.firm;
-  return <div style={{ maxWidth: '46rem' }}><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { ...v, contact_phone: undefined, bank_details: undefined, weekend: undefined, weekend_days: v.weekend.map(Number), settings: { contact_phone: v.contact_phone, bank_details: v.bank_details } })}>
+  return <div style={{ maxWidth: '46rem' }}><Logo now={r.data.logo} /><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { ...v, contact_phone: undefined, bank_details: undefined, upi_id: undefined, sac: undefined, weekend: undefined, weekend_days: v.weekend.map(Number), settings: { contact_phone: v.contact_phone, bank_details: v.bank_details, upi_id: v.upi_id, sac: v.sac } })}>
     <div className="cols"><Input label="Firm name" name="legal_name" defaultValue={f.legal_name} required /><Input label="ICAI firm registration no." name="frn" defaultValue={f.frn ?? ''} /><Input label="PAN" name="pan" defaultValue={f.pan ?? ''} className="mono" /><Input label="GSTIN" name="gstin" defaultValue={f.gstin ?? ''} className="mono" hint="Leave empty if not registered. No GST is charged then." /><Select label="State" name="state" defaultValue={f.state} options={STATES.map((s) => [s, s])} /><Input label="Phone clients can call" name="contact_phone" defaultValue={f.settings.contact_phone ?? ''} /></div>
     <Text label="Address" name="address" defaultValue={f.address ?? ''} rows={2} /><Text label="Bank details for invoices" name="bank_details" defaultValue={f.settings.bank_details ?? ''} />
+    <div className="cols"><Input label="UPI ID" name="upi_id" defaultValue={f.settings.upi_id ?? ''} placeholder="yourfirm@bank" autoCapitalize="none" hint="Puts a payment code on each invoice, with the amount and invoice number filled in" /><Input label="SAC on invoices" name="sac" defaultValue={f.settings.sac ?? ''} placeholder="9982" inputMode="numeric" hint="Use the 6-digit code if your turnover requires it" /></div>
     <div className="cols"><Input label="Internal date, days before statutory" name="lead_days" type="number" min={0} max={60} defaultValue={f.lead_days} /><div className="field"><span>Weekly off</span><span className="row">{['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => <Check key={d} name="weekend" value={i} data-list="1" label={d} defaultChecked={f.weekend_days.includes(i)} />)}</span></div></div>
     <Check name="restrict_partners" label="A CA cannot see another CA's clients" hint="ICAI's confidentiality rule applies inside the firm. Leave this on unless everyone has agreed. For one person, use the switches under People." defaultChecked={f.restrict_partners} /><Check name="front_desk_sees_all" label="The front desk can see every client" defaultChecked={f.front_desk_sees_all} /><Check name="mfa_required" label="Everyone signs in with an authenticator code" defaultChecked={f.mfa_required} />
   </Form></div>;
+}
+
+/** Made small enough to print well and load at once, whatever was chosen. */
+function Logo({ now }: { now: string | null }) {
+  const pick = async (f?: File) => {
+    if (!f) return;
+    await act(async () => {
+      const img = await createImageBitmap(f).catch(() => { throw new Error('That file is not a picture this browser can open'); });
+      const k = Math.min(1, 480 / img.width, 200 / img.height);
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
+      await send('POST', '/api/firm/logo', { image: c.toDataURL('image/png').split(',')[1] });
+    }, 'Logo saved');
+  };
+  return <div className="logo-box"><div className="slot">{now ? <img src={now} alt="Your logo" /> : 'No logo yet'}</div><div><div className="row"><label className="btn plain">{now ? 'Change logo' : 'Add a logo'}<input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ''; }} /></label>{now && <ActionButton kind="quiet" run={() => send('POST', '/api/firm/logo', { image: null })} done="Logo removed">Remove</ActionButton>}</div><p className="small muted">On invoices, letters, and the pages your clients open.</p></div></div>;
 }
 
 function Messages() {

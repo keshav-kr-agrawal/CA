@@ -6,6 +6,8 @@ import { Button, Check, Form, Input, Page, Person, Section, Select, useCan, useM
 
 const FIELD: Record<string, string> = { name: 'Client or entity name', group: 'Group or family', type: 'Type of entity', pan: 'PAN', gstin: 'GSTIN', tan: 'TAN', cin: 'CIN or LLPIN', state: 'State', scheme: 'GST scheme', partner: 'Partner', manager: 'Manager', contact: 'Contact person', phone: 'Phone', email: 'Email', fee: 'Fee (Rs, before GST)', fee_basis: 'Fee is for (month, quarter, year)' };
 
+const SAMPLE = `data:text/csv;charset=utf-8,${encodeURIComponent('Client or entity name,Group or family,Type of entity,PAN,GSTIN,State,GST scheme,Contact person,Phone,Email\nExample Traders,Example family,Proprietorship,,,Maharashtra,Regular,A. Example,,\n')}`;
+
 /** Accepts the tracker as it is. The original file is kept and nothing is saved until the preview looks right. */
 export function Import() {
   const { firm, today } = useMe();
@@ -25,7 +27,7 @@ export function Import() {
   return (
     <Page title="Import your tracker" note="Excel or CSV, as messy as it is. One row per client, or one per GSTIN. The original is kept.">
       <p><label className="btn main">{f ? 'Choose another file' : 'Choose file'}<input type="file" accept=".xlsx,.csv" onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ''; }} /></label></p>
-      {!f && <p className="note">Useful columns, under any heading: {Object.values(FIELD).join(', ')}. Only the name is needed.</p>}
+      {!f && <p className="note">Useful columns, under any heading: {Object.values(FIELD).join(', ')}. Only the name is needed. No tracker yet? <a download="clients.csv" href={SAMPLE}>Start from a sample sheet</a></p>}
       {error && <p className="error">{error}</p>}
       {f && !result && <Form submit="Preview" onSave={async (v) => {
         const mapping = Object.fromEntries(Object.keys(FIELD).filter((k) => v[`m_${k}`]).map((k) => [k, Number(v[`m_${k}`])]));

@@ -59,6 +59,15 @@ STEPS.assign = async (t, job) => {
   return { cursor: rows.at(-1)?.key ?? job.cursor, done: rows.length, result: { ...job.result, n: given }, finished: rows.length < 500 };
 };
 
+/** The first week in a new firm: what is still to be done before the dates on screen can be relied on. Null once it is finished or put away. */
+async function setup(t: Tx, rules: number) {
+  const f = (await t.one(`select settings, address, exists (select 1 from firm_logos) as logo, (select count(*) from users where status='active')::int as people,
+    (select count(*) from (select 1 from client_groups limit 1) x)::int as clients from firms`))!;
+  if (f.settings.setup_done) return null;
+  const steps = { firm: !!f.address && !!f.settings.bank_details, people: f.people > 1, clients: f.clients > 0, dates: rules === 0 };
+  return Object.values(steps).every(Boolean) ? null : steps;
+}
+
 export function workRoutes(app: FastifyInstance): void {
   route(app, 'GET', '/api/work', {
     query: workFilter.extend({ limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().min(0).default(0) }),
@@ -108,7 +117,12 @@ export function workRoutes(app: FastifyInstance): void {
     const documents = await outstandingCount(t, 7, onlyMine(user, 'k.client_group_id'));
     const fees = can(user, 'fees') ? await dueMoneyCount(t, 60) : null;
     const rules = (await t.one('select count(*)::int n from due_rules r where active and confirmed_at is null and version = (select max(version) from due_rules x where x.code = r.code)'))!.n;
-    return { counts, days, risk, load, documents, fees, unconfirmedRules: rules };
+    // The dates after those ten days: only how much and of what kind, since it is too early to say what will miss.
+    const ahead = await t.q(`select statutory_due::text as day, count(*)::int n, (array_agg(distinct title))[1:3] as titles, count(distinct title)::int as kinds from work w
+      where ${mine} and is_open and statutory_due > app_today() + 10 and statutory_due <= app_today() + 40 group by 1 order by 1`);
+    const near = await t.q(`select statutory_due::text as day, (array_agg(distinct title))[1:3] as titles, count(distinct title)::int as kinds from work w
+      where ${mine} and is_open and statutory_due between app_today() and app_today() + 10 group by 1 order by 1`);
+    return { counts, days: days.map((d: any) => ({ ...d, ...near.find((x) => x.day === d.day) })), ahead, risk, load, documents, fees, unconfirmedRules: rules, setup: user.roles.includes('principal') ? await setup(t, rules) : null };
   });
 
   route(app, 'GET', '/api/load', { office: true, query: z.object({ cards: z.enum(['1']).optional() }) }, async ({ t, query }) => {

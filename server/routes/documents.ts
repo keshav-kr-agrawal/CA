@@ -8,6 +8,7 @@ import { addDocument, cleanName, readDocument, setRetention, receiveItem } from 
 import { clientLink } from '../domain/links.ts';
 import { fail, found } from '../errors.ts';
 import { blank, limiter, onlyMine, route, text, uuid } from '../http.ts';
+import { logo } from '../logo.ts';
 import * as storage from '../storage.ts';
 import { kickTextExtraction } from '../jobs.ts';
 import { admins, tell } from '../tell.ts';
@@ -148,7 +149,7 @@ export function documentRoutes(app: FastifyInstance): void {
            from checklist_items c join tasks k on k.id = c.task_id join entities e on e.id = k.entity_id left join obligations o on o.id = k.obligation_id left join registrations r on r.id = o.registration_id
           where c.client_group_id=$1 and c.state='received' and c.received_at > now() - interval '3 days' and k.status in ('not_started','in_progress','blocked')) x
           order by needed_by, entity, label`, [l.groupId]);
-      return { ...head, items };
+      return { ...head, logo: await logo(t), items };
     });
   });
   app.post('/api/public/:token/uploads', async (req) => {

@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { z } from 'zod';
 import { issueSetupLink } from './auth.ts';
 import { checkStrength, password } from './passwords.ts';
+import { PRODUCT } from './brand.ts';
 import { config } from './config.ts';
 import { fillFirm } from './create-firm.ts';
 import { checkPassword, checkTotp, hashPassword, newToken, newTotpSecret, newWrappedFirmKey, open, operatorKey, seal, sha256 } from './crypto.ts';
@@ -29,7 +30,7 @@ export function platformRoutes(app: FastifyInstance): void {
   const asking = limiter(5, 3600_000);
   const askingAll = limiter(200, 3600_000);
 
-  app.get('/api/public', async () => ({ signup: config.signup, reset: canEmail() }));
+  app.get('/api/public', async () => ({ signup: config.signup, reset: canEmail(), company: config.company, support: config.support, region: config.hostingRegion }));
 
   // ---- a firm asks to join. Nothing is created until an operator has looked at it.
   app.post('/api/register', async (req) => {
@@ -130,7 +131,7 @@ export function platformRoutes(app: FastifyInstance): void {
   const deliver = async (to: string, name: string, firm: string, link: string): Promise<{ sent: boolean; setup_link?: string }> => {
     if (!canEmail()) return { sent: false, setup_link: link };
     try {
-      await sendAccountEmail(to, `Your account for ${firm} is ready`, `Dear ${name},\n\n${firm} can now use the practice system. Choose your password here within 72 hours:\n${link}\n\nYou will also need an authenticator app on your phone, such as Google Authenticator or Microsoft Authenticator.`);
+      await sendAccountEmail(to, `Your account for ${firm} is ready`, `Dear ${name},\n\n${firm} is now set up on ${PRODUCT}. Choose your password here within 72 hours:\n${link}\n\nYou will also need an authenticator app on your phone, such as Google Authenticator or Microsoft Authenticator.`);
       return { sent: true };
     } catch {
       return { sent: false, setup_link: link };
