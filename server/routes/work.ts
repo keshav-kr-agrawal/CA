@@ -10,6 +10,9 @@ import { dueMoneyCount, outstandingCount } from '../domain/tiles.ts';
 import { SLICES, STAGES, WAITING_ON_ME, workFilter, workWhere, type Slice } from '../domain/filters.ts';
 import { assignTasks, type AssignPatch } from '../domain/assign.ts';
 import { person, startJob, STEPS } from '../bulk.ts';
+import { tell } from '../tell.ts';
+import { taskApprovals } from './approvals.ts';
+import { awayNote, comments } from './team.ts';
 
 const CARDS = 15;
 async function loadTask(t: Tx, id: string, lock = false) {
@@ -22,6 +25,8 @@ const OBLIGATION_STATUS: Record<string, string> = {
 };
 export async function setStatus(t: Tx, task: any, status: string, extra: Record<string, unknown> = {}): Promise<void> {
   const done = ['filed', 'verified', 'closed'].includes(status);
+  // What the client was asked to approve is no longer what is about to be filed.
+  if (status !== 'approved') await t.q(`update client_approvals set status='withdrawn' where task_id=$1 and status='waiting'`, [task.id]);
   // The obligation goes first: finishing a task can end the assistant's access to the client, and with it to this row.
   // Work with nothing to file on a portal is finished when it is closed.
   const portal = status === 'closed' && !task.requires_filing ? 'filed' : OBLIGATION_STATUS[status];
@@ -49,7 +54,9 @@ STEPS.assign = async (t, job) => {
   const n = w.params.length + 1;
   const rows = await t.q(`select w.key, w.task_id from work_items w where ${w.sql} and w.is_open and w.task_id is not null and ($${n}::uuid is null or w.key > $${n}) order by w.key limit 500`, [...w.params, job.cursor]);
   if (rows.length) await assignTasks(t, rows.map((r) => r.task_id), job.params.patch, false);
-  return { cursor: rows.at(-1)?.key ?? job.cursor, done: rows.length, finished: rows.length < 500 };
+  const given = Number(job.result.n ?? 0) + rows.length;
+  if (rows.length < 500 && given) await tell(t, [job.params.patch.assigned_to], 'assigned_many', { detail: { n: given } });
+  return { cursor: rows.at(-1)?.key ?? job.cursor, done: rows.length, result: { ...job.result, n: given }, finished: rows.length < 500 };
 };
 
 export function workRoutes(app: FastifyInstance): void {
@@ -112,7 +119,8 @@ export function workRoutes(app: FastifyInstance): void {
     const cards = query.cards ? await t.q(`select w.* from users u cross join lateral (
         select k.key from work k where k.assigned_to = u.id and k.is_open and k.status in ('not_started','in_progress','blocked') order by k.due_on, k.key limit ${CARDS}) x
       join work_items w on w.key = x.key where u.status = 'active' order by w.due_on, w.key`) : undefined;
-    return { people, cards };
+    const away = await t.q(`select distinct on (user_id) user_id, from_day, to_day from staff_leave where status='approved' and to_day >= app_today() and from_day <= app_today() + 14 order by user_id, from_day`);
+    return { people: people.map((p) => ({ ...p, away: away.find((a) => a.user_id === p.user_id) ?? null })), cards };
   });
 
   // ---- one task, everything a reviewer or preparer needs on one screen
@@ -145,7 +153,7 @@ export function workRoutes(app: FastifyInstance): void {
       : undefined;
     const rule = item.obligation_id ? await t.one('select r.source_note, r.confirmed_at, r.version from due_rules r join obligations o on o.rule_id = r.id where o.id=$1', [item.obligation_id]) : undefined;
     const found_ack = item.status === 'approved' && task.requires_filing ? await findAck(t, id, template?.ack_type ?? null) : [];
-    return { found_ack, item, task, checklist, documents, versions, reviews, filing, udins, actions, minutes: time.minutes, dates, template, contacts, messages, previous, rule };
+    return { comments: await comments(t, id), approvals: await taskApprovals(t, id), found_ack, item, task, checklist, documents, versions, reviews, filing, udins, actions, minutes: time.minutes, dates, template, contacts, messages, previous, rule };
   });
 
   // ---- ad hoc work: a client request or an internal decision
@@ -169,6 +177,7 @@ export function workRoutes(app: FastifyInstance): void {
       estimate_minutes: body.estimate_minutes ?? tpl.estimate_minutes, requires_udin: tpl.requires_udin, requires_dsc: tpl.requires_dsc,
       needs_verification: tpl.needs_verification, requires_filing: !!tpl.ack_type, created_by: user.id,
     });
+    await tell(t, [body.assigned_to], 'assigned', { task: id });
     await t.insertMany('checklist_items', checklistRows(tpl.checklist, id, e.client_group_id, e.entity_type));
     return { id, warning: await capacityWarning(t, body.assigned_to) };
   });
@@ -269,6 +278,7 @@ export function workRoutes(app: FastifyInstance): void {
     if (body.minutes) await t.insert('time_entries', { id: randomUUID(), client_group_id: k.client_group_id, task_id: k.id, user_id: user.id, minutes: body.minutes, worked_on: await t.today() });
     const stage = k.reviewer_id ? 'review' : k.signer_id && k.signer_id !== user.id ? 'sign' : 'review';
     await setStatus(t, k, 'in_review', { review_stage: stage, current_version: version });
+    await tell(t, [stage === 'sign' ? k.signer_id : k.reviewer_id], 'to_review', { task: k.id });
     return { version, unreviewed: !k.reviewer_id && stage === 'review' };
   });
 
@@ -290,8 +300,11 @@ export function workRoutes(app: FastifyInstance): void {
     }
     await t.insert('review_events', { id: randomUUID(), client_group_id: k.client_group_id, task_id: k.id, version: k.current_version, stage: k.review_stage, reviewer_id: user.id,
       action: body.action, comments: body.comments || null, shown: body.shown });
+    const toSign = body.action !== 'returned' && k.review_stage === 'review' && k.signer_id && k.signer_id !== user.id;
+    if (toSign) await tell(t, [k.signer_id], 'to_review', { task: k.id });
+    else await tell(t, [k.assigned_to], body.action === 'returned' ? 'returned' : 'approved', { task: k.id });
     if (body.action === 'returned') await setStatus(t, k, 'in_progress');
-    else if (k.review_stage === 'review' && k.signer_id && k.signer_id !== user.id) await setStatus(t, k, 'in_review', { review_stage: 'sign' });
+    else if (toSign) await setStatus(t, k, 'in_review', { review_stage: 'sign' });
     else await setStatus(t, k, 'approved');
   });
 
@@ -357,6 +370,7 @@ async function findAck(t: Tx, taskId: string, type: string | null) {
 
 async function capacityWarning(t: Tx, userId: string): Promise<string | null> {
   const l = await t.one('select l.*, u.name from app_staff_load() l join users u on u.id = l.user_id where l.user_id=$1', [userId]);
-  if (!l?.over_capacity) return null;
-  return `${l.name} now has ${Math.round(l.minutes_7d / 60)} hours due in the next seven days against a capacity of ${Math.round(l.capacity / 60)}.`;
+  const away = await awayNote(t, userId, l?.name);
+  if (!l?.over_capacity) return away;
+  return `${away ? `${away} ` : ''}${l.name} now has ${Math.round(l.minutes_7d / 60)} hours due in the next seven days against a capacity of ${Math.round(l.capacity / 60)}.`;
 }

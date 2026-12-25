@@ -4,6 +4,7 @@ import { sha256 } from './crypto.ts';
 import { readDocument, setRetention } from './domain/documents.ts';
 import { canEmail, chase, deliverEmail } from './domain/messages.ts';
 import { dailyCalendar, runBulk } from './bulk.ts';
+import { morningEmails } from './digest.ts';
 import { readFileApart } from './reading.ts';
 import * as storage from './storage.ts';
 
@@ -69,7 +70,8 @@ export async function indexDocuments(firmId: string): Promise<number> {
       status = 'failed';
     }
     const save = (st: string, text: string) => tx(sys(firmId, 'text extraction'), async (t) => {
-      if (text) await t.insert('document_text', { document_id: d.row.id, client_group_id: d.row.client_group_id, body: text });
+      // Two copies of the app may read the same file at once; the second changes nothing.
+      if (text) await t.q('insert into document_text (firm_id, document_id, client_group_id, body) values (app_firm(), $1, $2, $3) on conflict do nothing', [d.row.id, d.row.client_group_id, text]);
       await t.q('update documents set text_status=$2 where id=$1', [d.row.id, st]);
     });
     // One document that cannot be saved must not stop the ones after it. If the database is down, this fails too and all of them wait.
@@ -139,6 +141,8 @@ const DAILY: [string, (firmId: string) => Promise<unknown>][] = [
   ['retention', purgeExpired],
   ['audit', (f) => tx(sys(f, 'audit check'), async (t) => { const r = (await t.one('select * from audit_verify()'))!; await saveCheck(t, r); return r; })],
   ['expiry', (f) => tx(sys(f, 'expiry'), (t) => t.run(`update dsc_tokens set status='expired' where status='active' and expires_on < app_today()`))],
+  ['morning-email', (f) => morningEmails(f, () => stopping)],
+  ['old-notices', (f) => tx(sys(f, 'cleanup'), (t) => t.run(`delete from notifications where created_at < now() - interval '180 days'`))],
   ['stale-uploads', (f) => tx(sys(f, 'cleanup'), async (t) => {
     const old = await t.q(`delete from uploads where document_id is null and created_at < now() - interval '3 days' returning id`);
     for (const u of old) await storage.remove(`parts/${f}/${u.id}`);

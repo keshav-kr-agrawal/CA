@@ -10,6 +10,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Shows the box that asks for an authenticator code. Filled in by <CodeBox />; answers true once the code was right. */
+export const codeBox: { ask: (() => Promise<boolean>) | null } = { ask: null };
+
 export async function call<T = any>(method: string, url: string, body?: unknown, type?: string): Promise<T> {
   let r: Response;
   try {
@@ -19,7 +22,12 @@ export async function call<T = any>(method: string, url: string, body?: unknown,
   }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
-    if (r.status === 401 && !url.startsWith('/api/login') && !url.startsWith('/api/mfa') && url !== '/api/me') signedOut.fire();
+    // Something sensitive: ask for a code, then do what was asked for in the first place.
+    if (r.status === 403 && data.detail?.confirm && codeBox.ask) {
+      if (await codeBox.ask()) return call<T>(method, url, body, type);
+      throw new ApiError(403, 'Cancelled. Nothing was changed.');
+    }
+    if (r.status === 401 && !url.startsWith('/api/login') && !url.startsWith('/api/mfa') && url !== '/api/confirm' && url !== '/api/me') signedOut.fire();
     throw new ApiError(r.status, data.error ?? 'Something went wrong', data.detail);
   }
   return data;

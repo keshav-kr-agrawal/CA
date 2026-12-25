@@ -87,11 +87,12 @@ test('sending many authenticator codes at once gets no more tries than one by on
   assert.match((await s.call('POST', '/api/mfa/verify', { code: right })).body.error, /Too many/);
   // Signing in again with the password does not buy eight more.
   await s.post('/api/login', { email: 'article2@hard.test', password: PASS });
+  const again = totp((await s.post('/api/mfa/enrol')).secret, Math.floor(Date.now() / 30000));
   await owner.query(`update users set locked_until = now() - interval '1 second' where id=$1`, [F.ids.article2]);
   const more = await Promise.all(Array.from({ length: 20 }, () => s.call('POST', '/api/mfa/verify', { code: wrong })));
   assert.equal(more.filter((r) => /not right/.test(r.body.error)).length, 4);
   await owner.query(`update users set locked_until = now() - interval '1 second' where id=$1`, [F.ids.article2]);
-  await s.post('/api/mfa/verify', { code: right });
+  await s.post('/api/mfa/verify', { code: again });
   await tx({ firmId: F.firmId, system: true }, (t) => t.q('update firms set mfa_required=false'));
 });
 

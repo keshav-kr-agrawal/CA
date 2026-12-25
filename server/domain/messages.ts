@@ -9,6 +9,7 @@ import { periodName } from '../engine/dates.ts';
 
 export const DEFAULT_TEMPLATES: Record<string, string> = {
   chase: 'Dear {name},\n\nWe need the following for {client}:\n{items}\n\nPlease upload them here, no password needed:\n{link}\n\n{firm}',
+  approval: 'Dear {name},\n\nThe draft of {work} for {entity} ({period}) is ready for your approval. Please look at it and answer here:\n{link}\n\nIt asks for the last 5 characters of the PAN before it shows anything.\n\n{firm}',
   filed: 'Dear {name},\n\n{work} for {entity} ({period}) was filed on {date}. Reference: {reference}.\n\n{firm}',
   fee: 'Dear {name},\n\nInvoice {invoice} for Rs {amount} was due on {date}. Please arrange payment.\n\n{firm}',
   invoice: 'Dear {name},\n\nInvoice {invoice} for {entity}:\n{items}\n\nTotal with tax: Rs {amount}, due on {date}.\n\n{bank}\n\n{firm}',

@@ -38,6 +38,11 @@ export async function checkPassword(pw: string, stored: string | null | undefine
   return same(h, Buffer.from(hash!, 'base64')) && !!stored;
 }
 
+// ---- recovery codes: ten of them, each 60 random bits, stored only as a keyed hash
+const recoveryKey = sub('recovery-code');
+export const newRecoveryCode = (): string => Array.from(randomBytes(12), (b) => B32[b & 31]).join('').replace(/(.{4})(?=.)/g, '$1-');
+export const hashRecoveryCode = (userId: string, code: string): Buffer => createHmac('sha256', recoveryKey).update(`${userId}:${code.toUpperCase().replace(/[^A-Z2-7]/g, '')}`).digest();
+
 export const newToken = (): string => randomBytes(32).toString('base64url');
 
 // ---- TOTP (RFC 6238, SHA-1, 30 seconds, 6 digits)
@@ -68,12 +73,13 @@ export function checkTotp(secret: string, code: string, lastStep: number, now = 
 }
 
 // ---- Client upload links: the token is derived from the row id, so the same link can be sent again without storing it.
-const linkKey = sub('upload-link');
-const linkMac = (id: string) => createHmac('sha256', linkKey).update(id).digest().subarray(0, 16).toString('base64url');
-export const linkToken = (id: string): string => Buffer.from(id.replace(/-/g, ''), 'hex').toString('base64url') + linkMac(id);
-export function readLinkToken(token: string): string | null {
+// Each purpose has a key of its own, so a link for sending files can never open a draft, or the other way round.
+const linkKeys = { upload: sub('upload-link'), approval: sub('approval-link') };
+const linkMac = (id: string, kind: keyof typeof linkKeys) => createHmac('sha256', linkKeys[kind]).update(id).digest().subarray(0, 16).toString('base64url');
+export const linkToken = (id: string, kind: keyof typeof linkKeys = 'upload'): string => Buffer.from(id.replace(/-/g, ''), 'hex').toString('base64url') + linkMac(id, kind);
+export function readLinkToken(token: string, kind: keyof typeof linkKeys = 'upload'): string | null {
   if (!/^[\w-]{44}$/.test(token)) return null;
   const hex = Buffer.from(token.slice(0, 22), 'base64url').toString('hex');
   const id = hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
-  return same(Buffer.from(linkMac(id)), Buffer.from(token.slice(22))) ? id : null;
+  return same(Buffer.from(linkMac(id, kind)), Buffer.from(token.slice(22))) ? id : null;
 }

@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { call, refresh, send, useData } from '../api.ts';
-import { day, SERVICE, STATES, time, words } from '../format.ts';
-import { ActionButton, Button, Check, ClientPick, copy, count, Dialog, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Text, useCan, useMe } from '../ui.tsx';
+import { day, plural, SERVICE, STATES, time, words } from '../format.ts';
+import { ActionButton, Button, Check, ClientPick, copy, count, Dialog, Download, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Text, useCan, useMe } from '../ui.tsx';
+import { RecoveryCodes } from './SignIn.tsx';
 
 const ROLES: Record<string, [string, string]> = { principal: ['Admin', 'Full access to every client and every setting. A firm can have as many as it needs.'], partner: ['CA / Partner', 'Sees only their own clients, with fees and sign-offs.'], manager: ['Manager', 'Sees only the clients they run. Assigns and reviews. No fees.'], article: ['Article assistant', 'Sees only the work assigned to them.'], admin: ['Front desk', 'Sees all clients for documents, billing and DSC.'] };
 
 export function Settings() {
   const can = useCan();
   const [tab, setTab] = useState(can.admin ? 'people' : 'me');
-  const tabs: [string, string][] = [...(can.admin ? ([['people', 'People'], ['firm', 'Firm'], ['messages', 'Messages'], ['data', 'Data protection'], ['audit', 'Audit log']] as [string, string][]) : []), ...(can.dates ? ([['work', 'Types of work']] as [string, string][]) : []), ['me', 'My sign-ins']];
+  const tabs: [string, string][] = [...(can.admin ? ([['people', 'People'], ['firm', 'Firm'], ['messages', 'Messages'], ['security', 'Security'], ['data', 'Data protection'], ['audit', 'Audit log']] as [string, string][]) : []), ...(can.dates ? ([['work', 'Types of work']] as [string, string][]) : []), ['me', 'My sign-in']];
   return <Page title={can.admin ? 'Settings' : 'My account'}><div className="tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>)}</div>
-    {tab === 'people' && <People />}{tab === 'firm' && <Firm />}{tab === 'messages' && <Messages />}{tab === 'data' && <Data />}{tab === 'audit' && <Audit />}{tab === 'work' && <Types />}{tab === 'me' && <Mine />}</Page>;
+    {tab === 'people' && <People />}{tab === 'firm' && <Firm />}{tab === 'messages' && <Messages />}{tab === 'security' && <Security />}{tab === 'data' && <Data />}{tab === 'audit' && <Audit />}{tab === 'work' && <Types />}{tab === 'me' && <Mine />}</Page>;
 }
 
 /** One switch per permission. Left alone, a person can do what their role does. */
@@ -24,7 +25,7 @@ const changes = (u: any): string[] => Object.entries(u.overrides ?? {}).filter((
 
 function UserFields({ u = {} as any }) {
   return <><div className="cols"><Input label="Name" name="name" defaultValue={u.name} required /><Input label="Email" name="email" type="email" defaultValue={u.email} required /><Input label="Phone" name="phone" type="tel" defaultValue={u.phone ?? ''} /><Input label="Designation" name="designation" defaultValue={u.designation ?? ''} /><Input label="ICAI membership no." name="icai_membership_no" defaultValue={u.icai_membership_no ?? ''} pattern="\d{6}" /><Input label="Joined" name="date_of_joining" type="date" defaultValue={u.date_of_joining ?? ''} /><Input label="Hours a week" name="hours" type="number" min={0} max={100} defaultValue={(u.weekly_capacity_minutes ?? 2400) / 60} /><Input label="Hourly rate (Rs)" name="rate" type="number" min={0} step="any" defaultValue={(u.hourly_rate_paise ?? 0) / 100} hint="For valuing work" /></div>
-    <div className="field"><span>Roles</span><span className="checks">{Object.entries(ROLES).map(([k, [l, h]]) => <Check key={k} name="roles" value={k} data-list="1" label={l} hint={h} defaultChecked={(u.roles ?? ['article']).includes(k)} />)}</span></div><Permissions u={u} /></>;
+    <div className="field"><span>Roles</span><span className="checks">{Object.entries(ROLES).map(([k, [l, h]]) => <Check key={k} name="roles" value={k} data-list="1" label={l} hint={h} defaultChecked={(u.roles ?? ['article']).includes(k)} />)}</span></div><Check name="any_network" label="May work from outside the office" hint="Counts only if you limit sign-in to your office addresses, under Security." defaultChecked={u.any_network} /><Permissions u={u} /></>;
 }
 const userBody = ({ hours, rate, ...v }: any) => ({ ...Object.fromEntries(Object.entries(v).filter(([k]) => !k.startsWith('p_'))), overrides: Object.fromEntries(Object.entries(v).filter(([k, x]) => k.startsWith('p_') && x !== '').map(([k, x]) => [k.slice(2), x === 'true'])), weekly_capacity_minutes: Math.round((hours ?? 40) * 60), hourly_rate_paise: Math.round((rate ?? 0) * 100) });
 
@@ -58,7 +59,7 @@ function Messages() {
   if (!r.data || !t.data) return <Loading of={r.data ? t : r} />;
   const c = r.data.firm.settings.chase ?? {};
   return <div style={{ maxWidth: '46rem' }}><Section title="Automatic reminders"><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { settings: { chase: { enabled: v.enabled, every_days: v.every_days, max_reminders: v.max_reminders } } })}><Check name="enabled" label="Remind clients about missing documents by itself" hint="Starts only after someone has asked once. WhatsApp reminders wait in the outbox for one tap." defaultChecked={!!c.enabled} /><div className="cols"><Input label="Every (days)" name="every_days" type="number" min={1} max={60} defaultValue={c.every_days ?? 4} required /><Input label="At most (times)" name="max_reminders" type="number" min={1} max={30} defaultValue={c.max_reminders ?? 5} required /></div></Form></Section>
-    <Section title="Wording"><p className="note">Words in braces are filled in. Keep PAN, bank details and tax figures out: these show on lock screens.</p><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { settings: { templates: v } })}>{[['chase', 'Documents needed'], ['filed', 'Return filed'], ['invoice', 'Invoice raised'], ['fee', 'Fee due'], ['notice', 'Notice received']].map(([k, l]) => <Text key={k} label={l!} name={k!} defaultValue={t.data[k!]} rows={7} required />)}</Form></Section></div>;
+    <Section title="Wording"><p className="note">Words in braces are filled in. Keep PAN, bank details and tax figures out: these show on lock screens.</p><Form done="Saved" onSave={(v) => send('PATCH', '/api/firm', { settings: { templates: v } })}>{[['chase', 'Documents needed'], ['approval', 'Approval asked for'], ['filed', 'Return filed'], ['invoice', 'Invoice raised'], ['fee', 'Fee due'], ['notice', 'Notice received']].map(([k, l]) => <Text key={k} label={l!} name={k!} defaultValue={t.data[k!]} rows={7} required />)}</Form></Section></div>;
 }
 
 function Data() {
@@ -80,7 +81,7 @@ function Audit() {
   const v = useData('/api/audit/verify').data;
   const { people } = useMe();
   return <><div className="banner" style={v && !v.broken_at && !v.last_full?.broken_at ? { borderColor: 'var(--done)', background: 'var(--done-soft)' } : undefined}>{!v ? 'Checking the log…' : (v.broken_at ?? v.last_full?.broken_at) ? <b className="risk-text">The log has been altered. The first broken entry is number {v.broken_at ?? v.last_full.broken_at}.</b> : <>{count(v.entries)} entries, unbroken{v.entries > 20000 && ' in the latest 20,000'}.{v.last_full && ` All ${count(v.last_full.entries)} up to ${time(v.last_full.checked_at)} were checked in full.`} Latest seal: <Mono>{v.head.slice(0, 16)}…</Mono> Keep a copy of this outside the system now and then: it proves the log up to today. <ActionButton kind="quiet" run={async () => { await call('GET', '/api/audit/verify?full=1'); refresh(); }} done="Every entry checked">Check every entry now</ActionButton></>}</div>
-    <div className="filters"><select aria-label="Person" value={f.user ?? ''} onChange={(e) => set({ ...f, user: e.target.value })}><option value="">Anyone</option>{people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select><ClientPick label="" placeholder="Any client" onPick={(c) => set({ ...f, group: c?.id ?? '' })} /><input type="date" aria-label="From" value={f.from ?? ''} onChange={(e) => set({ ...f, from: e.target.value })} /><input type="date" aria-label="To" value={f.to ?? ''} onChange={(e) => set({ ...f, to: e.target.value })} /><a className="btn plain" href={`/api/audit.csv?${q}`}>Download</a></div>
+    <div className="filters"><select aria-label="Person" value={f.user ?? ''} onChange={(e) => set({ ...f, user: e.target.value })}><option value="">Anyone</option>{people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select><ClientPick label="" placeholder="Any client" onPick={(c) => set({ ...f, group: c?.id ?? '' })} /><input type="date" aria-label="From" value={f.from ?? ''} onChange={(e) => set({ ...f, from: e.target.value })} /><input type="date" aria-label="To" value={f.to ?? ''} onChange={(e) => set({ ...f, to: e.target.value })} /><Download href={`/api/audit.csv?${q}`}>Download</Download></div>
     {!r.data ? <Loading of={r} /> : <div className="scroll"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Client</th><th>From</th></tr></thead><tbody>{r.data.map((l: any) => <tr key={l.id}><td className="nowrap">{time(l.created_at)}</td><td>{l.actor}</td><td>{words(l.action)} <span className="muted">{l.object_type.replaceAll('_', ' ')}{l.changed && `: ${l.changed.join(', ').replaceAll('_', ' ')}`}</span>{l.detail && <div className="small mono muted">{JSON.stringify(l.detail)}</div>}</td><td>{l.group_name}</td><td className="small mono">{l.ip}</td></tr>)}</tbody></table></div>}</>;
 }
 
@@ -112,6 +113,36 @@ function NewType() {
 
 function Mine() {
   const r = useData('/api/sessions');
-  const { session } = useMe();
-  return <Section title="Where you are signed in">{!r.data ? <Loading of={r} /> : <ul className="plain-list panel">{r.data.map((s: any) => <li key={s.id} className="between"><span>{(s.user_agent ?? '').match(/(Android|iPhone|Windows|Mac OS|Linux)/)?.[0] ?? 'Unknown device'}{s.shared_device && ' (shared computer)'} {s.id === session && <span className="chip done">This one</span>}<div className="small muted">{s.ip}, last used {time(s.last_seen_at)}</div></span>{s.id !== session && <ActionButton run={() => send('POST', `/api/sessions/${s.id}/revoke`)} done="Signed out">Sign out</ActionButton>}</li>)}</ul>}</Section>;
+  const { session, mine, mail } = useMe();
+  const [codes, setCodes] = useState<string[]>([]);
+  const [fresh, setFresh] = useState<{ secret: string; qr: string } | null>(null);
+  const again = () => dispatchEvent(new Event('me-changed'));
+  return <div style={{ maxWidth: '46rem' }}>
+    <Section title="Your authenticator">{!mine.mfa_enrolled ? <p className="note">Not set up. Your firm does not ask for one.</p> : <div className="panel"><p>{mine.recovery_left ? `You have ${plural(mine.recovery_left, 'recovery code')} left for the day you lose your phone.` : <b className="wait-text">You have no recovery codes. Without them a lost phone means waiting for an administrator.</b>}</p><div className="row">
+      <ActionButton kind={mine.recovery_left ? 'plain' : 'main'} run={async () => { setCodes((await call('POST', '/api/recovery-codes', {})).codes); again(); }}>{mine.recovery_left ? 'Make new codes' : 'Make recovery codes'}</ActionButton>
+      <ActionButton run={async () => { await call('POST', '/api/authenticator', {}); setFresh(await call('POST', '/api/mfa/enrol', {})); }}>Move to a new phone</ActionButton></div></div>}</Section>
+    <Section title="Where you are signed in" actions={(r.data?.length ?? 0) > 1 && <ActionButton run={() => send('POST', '/api/sessions/revoke-others')} done={(x) => `${plural(x.ended, 'device')} signed out`}>Sign out everywhere else</ActionButton>}>{!r.data ? <Loading of={r} /> : <ul className="plain-list panel">{r.data.map((s: any) => <li key={s.id} className="between"><span>{(s.user_agent ?? '').match(/(Android|iPhone|Windows|Mac OS|Linux)/)?.[0] ?? 'Unknown device'}{s.shared_device && ' (shared computer)'} {s.id === session && <span className="chip done">This one</span>}<div className="small muted">{s.ip}, last used {time(s.last_seen_at)}</div></span>{s.id !== session && <ActionButton run={() => send('POST', `/api/sessions/${s.id}/revoke`)} done="Signed out">Sign out</ActionButton>}</li>)}</ul>}</Section>
+    {mail.email && <Section title="Morning email"><div className="panel"><Check name="digest" label="Email me each working morning if I have something to do" hint={`Goes to ${mine.email}. It has numbers only, nothing about a client.`} checked={mine.digest} onChange={async (e) => { await send('PATCH', '/api/me', { digest: e.target.checked }); again(); }} /></div></Section>}
+    {codes.length > 0 && <Dialog title="Recovery codes" onClose={() => setCodes([])}><RecoveryCodes codes={codes} /></Dialog>}
+    {fresh && <Dialog title="Move to a new phone" onClose={() => setFresh(null)}><p>Scan this with the authenticator app on the new phone, then type the code it shows. The old phone stops working, and your other devices are signed out.</p><img className="qr" src={fresh.qr} alt="QR code for your authenticator app" width={220} height={220} /><p className="small muted">Cannot scan? Type this key: <span className="mono" style={{ overflowWrap: 'anywhere' }}>{fresh.secret}</span></p><Form submit="Switch" done="The new phone is set up" after={() => { setFresh(null); again(); refresh(); }} onSave={(v) => call('POST', '/api/mfa/verify', v)}><Input label="6-digit code from the new phone" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required /></Form></Dialog>}
+  </div>;
+}
+
+const EVENT: Record<string, string> = { password_set: 'chose a new password', password_reset_asked: 'asked to reset the password', authenticator_changed: 'set up a new authenticator', recovery_code_used: 'used a recovery code', recovery_codes_made: 'made recovery codes', export: 'downloaded data', virus: 'sent a file with a virus', email_refused: 'tried an email address that is taken' };
+/** Everything an administrator has to look at to know the firm is safe. */
+function Security() {
+  const r = useData('/api/security');
+  if (!r.data) return <Loading of={r} />;
+  const { people, events, networks, you, documents_a_day, scanning } = r.data;
+  const old = Date.now() - 60 * 86400_000;
+  const worry = (p: any) => [p.has_password && !p.mfa_enrolled && 'No authenticator', p.locked && 'Locked after wrong codes', p.failed >= 5 && `${p.failed} failed sign-ins this week`, p.has_password && (!p.last_login_at || new Date(p.last_login_at).getTime() < old) && 'Not used for 60 days', p.mfa_enrolled && !p.recovery_left && 'No recovery codes'].filter(Boolean) as string[];
+  const flagged = people.filter((p: any) => worry(p).length);
+  return <div>
+    <Section title="People to look at">{!flagged.length ? <Empty>Everyone has an authenticator and recovery codes, and nobody is locked out.</Empty> : <ul className="plain-list panel">{flagged.map((p: any) => <li key={p.id} className="between"><span><b>{p.name}</b><div className="small">{worry(p).map((w) => <span key={w} className={`chip ${/authenticator|Locked|failed/.test(w) ? 'risk' : 'wait'}`} style={{ marginRight: '.3rem' }}>{w}</span>)}</div></span>{p.sessions > 0 && <ActionButton run={() => send('POST', `/api/users/${p.id}/sign-out`)} done={`${p.name} was signed out everywhere`}>Sign out everywhere</ActionButton>}</li>)}</ul>}</Section>
+    <div style={{ maxWidth: '46rem' }}><Section title="Limits"><Form done="Saved" onSave={(v) => send('PATCH', '/api/security', { networks: v.networks.split(/[\n,]/).map((x: string) => x.trim()).filter(Boolean), documents_a_day: v.documents_a_day })}>
+      <Text label="Sign in only from these addresses, one per line" name="networks" rows={4} className="mono" defaultValue={networks.join('\n')} placeholder="Empty: from anywhere" hint={<>For a firm that works only from its offices. You are at <span className="mono">{you}</span> now. Ask your internet provider for a fixed address first, or everyone is locked out when it changes. People who travel can be let through one by one, under People.</>} />
+      <Input label="Documents one person can open in a day" name="documents_a_day" type="number" min={20} max={100000} defaultValue={documents_a_day} required hint="Admins get a notice at half of this. At the limit it stops until the next day." /></Form></Section></div>
+    <Section title="What happened lately">{events.length ? <div className="scroll"><table><tbody>{events.map((e: any) => <tr key={e.id}><td className="nowrap">{time(e.created_at)}</td><td>{e.actor ?? e.about ?? 'Someone'} {EVENT[e.action] ?? words(e.action)}</td><td className="small mono">{e.ip}</td></tr>)}</tbody></table></div> : <Empty>Nothing yet.</Empty>}</Section>
+    <p className="small muted">{scanning ? 'Every file is scanned for viruses before it is kept.' : 'Files are not scanned for viruses. Whoever runs the server can switch it on.'}</p>
+  </div>;
 }

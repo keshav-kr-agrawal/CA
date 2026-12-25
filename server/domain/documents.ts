@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Tx } from '../db.ts';
 import { sha256 } from '../crypto.ts';
 import { fail, found } from '../errors.ts';
+import { mustBeClean } from '../scan.ts';
 import * as storage from '../storage.ts';
 
 /** Decide the type from the bytes, not from what the sender claims. */
@@ -39,6 +40,7 @@ export interface NewDocument {
 export async function addDocument(t: Tx, d: NewDocument): Promise<{ id: string; duplicate: boolean }> {
   const filename = cleanName(d.filename);
   const mime = sniff(d.bytes, filename) ?? fail(415, `${filename}: this kind of file is not accepted. Send a PDF, photo, Excel, Word, CSV or zip file.`);
+  await mustBeClean(t, d.bytes, filename, d.source);
   let entityId = d.entityId ?? null;
   let taskId = d.taskId ?? null;
   if (d.itemId) {

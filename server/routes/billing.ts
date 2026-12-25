@@ -145,7 +145,7 @@ export function billingRoutes(app: FastifyInstance): void {
   // Work done against fees earned: which clients to reprice.
   route(app, 'GET', '/api/wip', { can: 'fees' }, ({ t }) => wip(t));
 
-  route(app, 'GET', '/api/export/invoices.csv', { can: 'fees', query: z.object({ from: dayString, to: dayString }) }, async ({ t, query, reply }) => {
+  route(app, 'GET', '/api/export/invoices.csv', { can: 'fees', fresh: true, query: z.object({ from: dayString, to: dayString }) }, async ({ t, query, reply }) => {
     const rows = await t.q(`select * from (${INVOICE_BALANCES}) b where status='sent' and issued_on between $1 and $2 order by number`, [query.from, query.to]);
     const p = (n: number) => (n / 100).toFixed(2);
     await t.event('export', 'invoices', null, null, query);

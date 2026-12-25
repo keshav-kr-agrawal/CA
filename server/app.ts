@@ -8,7 +8,9 @@ import { authRoutes, loadSession } from './auth.ts';
 import { config } from './config.ts';
 import { AppError } from './errors.ts';
 import { platformRoutes } from './platform.ts';
+import { limiter } from './http.ts';
 import { adminRoutes } from './routes/admin.ts';
+import { approvalRoutes } from './routes/approvals.ts';
 import { billingRoutes } from './routes/billing.ts';
 import { calendarRoutes } from './routes/calendar.ts';
 import { clientRoutes } from './routes/clients.ts';
@@ -18,6 +20,7 @@ import { intakeRoutes } from './routes/intake.ts';
 import { messageRoutes } from './routes/messages.ts';
 import { printRoutes } from './routes/print.ts';
 import { registerRoutes } from './routes/registers.ts';
+import { teamRoutes } from './routes/team.ts';
 import { workRoutes } from './routes/work.ts';
 
 /** Database refusals that mean "you asked for something not allowed" rather than "we have a bug". */
@@ -34,15 +37,22 @@ export async function buildApp(): Promise<FastifyInstance> {
     bodyLimit: 1024 * 1024,
     // URLs can carry link tokens and search terms, so request logging is off; errors are logged below without request data.
     logger: false,
+    // A whole request has to arrive within five minutes, so nobody can hold connections open by sending a byte at a time.
+    requestTimeout: 300_000,
+    http: { headersTimeout: 20_000 },
   });
+  const flood = limiter(6000, 60_000, 'Too many requests. Wait a minute.');
   await app.register(cookie);
   app.addHook('onRequest', async (req, reply) => {
-    reply.header('x-content-type-options', 'nosniff').header('referrer-policy', 'no-referrer').header('x-frame-options', 'DENY').header('permissions-policy', 'geolocation=(), microphone=(), payment=()');
+    reply.header('x-content-type-options', 'nosniff').header('referrer-policy', 'no-referrer').header('x-frame-options', 'DENY').header('permissions-policy', 'geolocation=(), microphone=(), payment=()')
+      .header('cross-origin-opener-policy', 'same-origin').header('cross-origin-resource-policy', 'same-origin');
+    flood(req.ip);
     if (config.baseUrl.startsWith('https:')) reply.header('strict-transport-security', 'max-age=31536000');
     // A browser cannot send this header across sites without permission, which rules out cross-site requests.
     if (!['GET', 'HEAD'].includes(req.method) && req.headers['x-ca'] !== '1' && !req.url.startsWith('/api/inbound/')) throw new AppError(403, 'Missing request header');
     if (req.url.startsWith('/api/') || req.url.startsWith('/print/')) {
       reply.header('cache-control', 'no-store');
+      if (req.url.startsWith('/api/')) reply.header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
       if (!req.url.startsWith('/api/platform/')) await loadSession(req);
     } else reply.header('content-security-policy', "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
   });
@@ -82,9 +92,17 @@ export async function buildApp(): Promise<FastifyInstance> {
   messageRoutes(app);
   billingRoutes(app);
   registerRoutes(app);
+  teamRoutes(app);
+  approvalRoutes(app);
   app.register(importRoutes);
   adminRoutes(app);
   printRoutes(app);
+
+  app.get('/.well-known/security.txt', async (_r, reply) => {
+    if (!config.securityContact) throw new AppError(404, 'Not found');
+    const c = config.securityContact;
+    return reply.type('text/plain; charset=utf-8').send(`Contact: ${c.includes('@') && !c.includes(':') ? `mailto:${c}` : c}\nExpires: ${new Date(Date.now() + 180 * 86400_000).toISOString()}\nPreferred-Languages: en, hi\n`);
+  });
 
   const dist = fileURLToPath(new URL('../web/dist', import.meta.url));
   if (existsSync(dist)) {

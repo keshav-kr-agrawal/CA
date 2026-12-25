@@ -459,7 +459,7 @@ Start with 6.4 (the compliance calendar), 7 (the data model) and 10 (the build o
 
 Phases 0, 1, 2 and 4 of section 10, part of phase 5 (enquiries, referrals, proposals, and acknowledgement numbers read from uploaded files for a person to confirm), and phase 3 as manual status with evidence.
 
-Added beyond the specification: many firms on one installation, with registration and an operator page; permissions per person; firms of a lakh of clients or more; invoices for many clients at once; and types of work a firm makes up for itself.
+Added beyond the specification: many firms on one installation, with registration and an operator page; permissions per person; firms of a lakh of clients or more; invoices for many clients at once; types of work a firm makes up for itself; client approval of figures before filing; discussion on each piece of work; notices; staff leave that counts against the week; and a morning email.
 
 Not built, because each needs something only the firm or vendor can get:
 

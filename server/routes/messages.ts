@@ -124,14 +124,14 @@ export function messageRoutes(app: FastifyInstance): void {
           try {
             docs.push((await addDocument(t, { groupId, source: 'email', filename: a.filename ?? 'attachment', bytes: Buffer.from(a.content as ArrayBuffer) })).id);
           } catch (e: any) {
-            if (e.status !== 415) throw e;
+            if (e.status !== 415 && e.status !== 422) throw e;
             refused.push(a.filename ?? 'attachment');
           }
         }
         const from = mail.from?.address ?? null;
         const contact = from ? await t.one('select id from contacts where client_group_id=$1 and lower(email)=lower($2)', [groupId, from]) : undefined;
         await t.insert('messages', { id: randomUUID(), client_group_id: groupId, contact_id: contact?.id, channel: 'email', direction: 'in', from_address: from, to_address: to, subject: mail.subject ?? null,
-          body: `${(mail.text ?? '').slice(0, 50_000) || '(no text)'}${refused.length ? `\n\n[Attachments of an unsupported type were not kept: ${refused.join(', ')}]` : ''}`, status: 'received', provider_message_id: pid, document_ids: docs, sent_at: new Date() });
+          body: `${(mail.text ?? '').slice(0, 50_000) || '(no text)'}${refused.length ? `\n\n[Attachments of an unsupported type, or with a virus, were not kept: ${refused.join(', ')}]` : ''}`, status: 'received', provider_message_id: pid, document_ids: docs, sent_at: new Date() });
         return true;
       });
       if (done) {

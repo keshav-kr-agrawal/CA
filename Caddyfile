@@ -1,4 +1,14 @@
 # HTTPS in front of the app. Caddy gets and renews the certificate by itself.
+{
+	# Nobody can hold connections open by sending a byte at a time.
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 5m
+			idle 2m
+		}
+	}
+}
 {$DOMAIN} {
 	request_body {
 		max_size 45MB

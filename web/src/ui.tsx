@@ -1,8 +1,9 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ApiError, useData, useDebounced, useUpload } from './api.ts';
+import { ApiError, call, codeBox, useData, useDebounced, useUpload } from './api.ts';
 import { size } from './format.ts';
 
 export interface Me {
+  mine: { mfa_enrolled: boolean; digest: boolean; email: string; recovery_left: number };
   user: { id: string; name: string; roles: string[]; perms: string[] };
   firm: any;
   people: { id: string; name: string; roles: string[]; status: string; approver: boolean }[];
@@ -76,6 +77,19 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
 export function Popup({ label, title, kind, children, wide, disabled }: { label: ReactNode; title: string; kind?: 'main' | 'plain' | 'quiet' | 'danger'; wide?: boolean; disabled?: boolean; children: (close: () => void) => ReactNode }) {
   const [open, set] = useState(false);
   return <><Button kind={kind} disabled={disabled} onClick={() => set(true)}>{label}</Button>{open && <Dialog title={title} wide={wide} onClose={() => set(false)}>{children(() => set(false))}</Dialog>}</>;
+}
+
+/** Asks for a fresh code from the authenticator before something sensitive. One box serves the whole app. */
+export function CodeBox() {
+  const [answer, set] = useState<((ok: boolean) => void) | null>(null);
+  useEffect(() => { codeBox.ask = () => new Promise<boolean>((done) => set(() => done)); return () => { codeBox.ask = null; }; }, []);
+  if (!answer) return null;
+  const end = (ok: boolean) => { set(null); answer(ok); };
+  return <Dialog title="Is it still you?" onClose={() => end(false)}><Form submit="Continue" onSave={async (v) => { await call('POST', '/api/confirm', v); end(true); }}><p>Taking data out, or changing who gets in, needs a fresh code from your authenticator app. You will not be asked again for ten minutes.</p><Input label="6-digit code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required autoFocus /></Form></Dialog>;
+}
+/** A link to a file that needs a code first. */
+export function Download({ href, children }: { href: string; children: ReactNode }) {
+  return <Button onClick={() => void act(async () => { await call('GET', '/api/confirm'); location.assign(href); })}>{children}</Button>;
 }
 
 export type Values = Record<string, any>;

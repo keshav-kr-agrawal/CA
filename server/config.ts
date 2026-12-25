@@ -32,6 +32,10 @@ export const config = {
   signup: env.SIGNUP !== 'off',
   /** How many web servers of our own stand in front. Only the address the nearest one saw is believed; whatever the caller wrote is not. */
   proxies: env.TRUST_PROXY === 'true' ? 1 : Number(env.TRUST_PROXY) || 0,
+  /** "host:port" of a ClamAV server. When set, no file is kept until it has been scanned. */
+  clamav: env.CLAMAV_HOST ?? '',
+  /** Where to report a security problem: an email address or a web page. Shown at /.well-known/security.txt. */
+  securityContact: env.SECURITY_CONTACT ?? '',
   hostingRegion: env.HOSTING_REGION ?? 'not stated',
   maxFileBytes: 60 * 1024 * 1024,
 };

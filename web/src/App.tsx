@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, Redirect, Route, Switch, useLocation } from 'wouter';
 import { ApiError, call, signedOut, useData } from './api.ts';
-import { MeContext, Toasts, useCan, useMe, type Me } from './ui.tsx';
+import { CodeBox, MeContext, Toasts, useCan, useMe, type Me } from './ui.tsx';
 import { Setup, SignIn } from './pages/SignIn.tsx';
 import { Morning } from './pages/Morning.tsx';
 import { MyWork } from './pages/MyWork.tsx';
@@ -21,6 +21,8 @@ import { Registers } from './pages/Registers.tsx';
 import { DueDates } from './pages/DueDates.tsx';
 import { Settings } from './pages/Settings.tsx';
 import { Import } from './pages/Import.tsx';
+import { Leave } from './pages/Leave.tsx';
+import { Notices } from './pages/Notices.tsx';
 
 export default function App() {
   const [me, set] = useState<Me | null | undefined>(undefined);
@@ -31,7 +33,7 @@ export default function App() {
   if (error) return <div className="signin"><p className="error">{error}</p><button className="btn plain" onClick={() => location.reload()}>Try again</button></div>;
   if (me === undefined) return null;
   if (me === null) return <SignIn onDone={load} />;
-  return <MeContext.Provider value={me}><Shell /><Toasts /></MeContext.Provider>;
+  return <MeContext.Provider value={me}><Shell /><Toasts /><CodeBox /></MeContext.Provider>;
 }
 
 function Shell() {
@@ -39,6 +41,11 @@ function Shell() {
   const { user, firm } = useMe();
   const [path] = useLocation();
   const waiting = useData<{ total: number }>('/api/work?waiting=1&slice=in_review&limit=1').data?.total;
+  const [beat, setBeat] = useState(0);
+  useEffect(() => { const t = setInterval(() => document.visibilityState === 'visible' && setBeat((b) => b + 1), 60_000); return () => clearInterval(t); }, []);
+  const fresh = useData<{ n: number }>(`/api/notifications/count?${beat}`).data?.n;
+  const [unread, setUnread] = useState(0);
+  useEffect(() => { if (fresh !== undefined) setUnread(fresh); }, [fresh]);
   useEffect(() => { window.scrollTo(0, 0); }, [path]);
   const item = (to: string, label: string, n?: number) => <Link href={to} className={(to === '/' ? path === '/' : path.startsWith(to)) ? 'on' : ''}>{label}{!!n && <b>{n}</b>}</Link>;
   return (
@@ -46,10 +53,10 @@ function Shell() {
       <nav className="nav" aria-label="Main">
         <strong>{firm.legal_name}</strong>
         {can.office ? <>
-          <div>{item('/', 'Morning')}{item('/status', 'Status')}{item('/work', 'Work')}{item('/review', 'Waiting for me', waiting)}{item('/mine', 'My tasks')}{item('/team', 'Team load')}</div>
+          <div>{item('/', 'Morning')}{item('/status', 'Status')}{item('/work', 'Work')}{item('/review', 'Waiting for me', waiting)}{item('/mine', 'My tasks')}{item('/notices', 'Notices', unread)}{item('/team', 'Team load')}{item('/leave', 'Leave')}</div>
           <div>{item('/clients', 'Clients')}{item('/chase', 'Documents needed')}{item('/documents', 'Documents')}{item('/messages', 'Messages')}{can.add && item('/pipeline', 'Enquiries')}{can.fees && item('/billing', 'Billing')}{item('/registers', 'DSC and UDIN')}</div>
           <div>{item('/due-dates', 'Due dates')}{item('/settings', can.admin ? 'Settings' : 'My account')}</div>
-        </> : <div>{item('/', 'My work')}{can.approve && item('/review', 'Waiting for me', waiting)}{item('/clients', 'Clients')}{item('/documents', 'Documents')}{can.add && item('/pipeline', 'Enquiries')}{can.fees && item('/billing', 'Billing')}{item('/settings', 'Account')}</div>}
+        </> : <div>{item('/', 'My work')}{item('/notices', 'Notices', unread)}{can.approve && item('/review', 'Waiting for me', waiting)}{item('/clients', 'Clients')}{item('/documents', 'Documents')}{can.add && item('/pipeline', 'Enquiries')}{can.fees && item('/billing', 'Billing')}{item('/leave', 'Leave')}{item('/settings', 'Account')}</div>}
         <div className="foot"><button onClick={() => call('POST', '/api/logout', {}).finally(() => location.assign('/'))}>Sign out <span className="signout-name">{user.name.split(' ')[0]}</span></button></div>
       </nav>
       <div><Jobs />
@@ -72,6 +79,8 @@ function Shell() {
         <Route path="/billing"><Billing /></Route>
         <Route path="/registers"><Registers /></Route>
         <Route path="/due-dates"><DueDates /></Route>
+        <Route path="/notices"><Notices /></Route>
+        <Route path="/leave"><Leave /></Route>
         <Route path="/settings"><Settings /></Route>
         <Route><Redirect to="/" /></Route>
       </Switch></div>

@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import QRCode from 'qrcode';
 import { z } from 'zod';
-import { issueSetupLink, password } from './auth.ts';
+import { issueSetupLink } from './auth.ts';
+import { checkStrength, password } from './passwords.ts';
 import { config } from './config.ts';
 import { fillFirm } from './create-firm.ts';
 import { checkPassword, checkTotp, hashPassword, newToken, newTotpSecret, newWrappedFirmKey, open, operatorKey, seal, sha256 } from './crypto.ts';
@@ -19,6 +20,7 @@ import { blank, guessing, limiter, text, uuid } from './http.ts';
  */
 const COOKIE = 'ca_operator';
 const PATH = '/api/platform';
+const DEVICE = 'ca_operator_device';
 const state = z.enum(STATE_NAMES as [string, ...string[]]);
 
 export function platformRoutes(app: FastifyInstance): void {
@@ -40,18 +42,20 @@ export function platformRoutes(app: FastifyInstance): void {
   });
 
   // ---- signing in as an operator
-  const key = (req: FastifyRequest) => sha256(req.cookies[COOKIE] ?? '');
-  const session = async (req: FastifyRequest) => (req.cookies[COOKIE] ? (await preAuth('select * from op_session($1)', [key(req)]))[0] : undefined) ?? fail(401, 'Sign in first');
+  const SESSION = config.baseUrl.startsWith('https:') ? `__Secure-${COOKIE}` : COOKIE;
+  const key = (req: FastifyRequest) => sha256(req.cookies[SESSION] ?? '');
+  const session = async (req: FastifyRequest) => (req.cookies[SESSION] ? (await preAuth('select * from op_session($1)', [key(req)]))[0] : undefined) ?? fail(401, 'Sign in first');
   const operator = async (req: FastifyRequest) => {
     const s = await session(req);
     return s.mfa_ok ? s : fail(401, 'Finish signing in with your authenticator code');
   };
-  const cookie = (reply: FastifyReply, token: string) => reply.setCookie(COOKIE, token, { path: PATH, httpOnly: true, sameSite: 'strict', secure: config.baseUrl.startsWith('https:') });
+  const cookie = (reply: FastifyReply, token: string) => reply.setCookie(SESSION, token, { path: PATH, httpOnly: true, sameSite: 'strict', secure: config.baseUrl.startsWith('https:') });
 
   app.post(`${PATH}/login`, async (req, reply) => {
     limit(req.ip);
     const b = z.object({ email: z.string().max(200), password: z.string().max(200) }).parse(req.body);
-    const right = guesses(b.email, req.ip);
+    const mark = req.cookies[DEVICE];
+    const right = guesses(b.email, req.ip, !!mark && (await preAuth('select op_known($1,$2) ok', [b.email.trim(), sha256(mark)]))[0].ok);
     const [o] = await preAuth('select * from op_by_email($1)', [b.email.trim()]);
     const good = await checkPassword(b.password, o?.password_hash);
     if (!o || !good) {
@@ -72,7 +76,7 @@ export function platformRoutes(app: FastifyInstance): void {
     const uri = `otpauth://totp/${encodeURIComponent(`Platform:${s.email}`)}?secret=${secret}&issuer=Platform`;
     return { secret, qr: await QRCode.toDataURL(uri, { margin: 1, width: 220 }) };
   });
-  app.post(`${PATH}/mfa/verify`, async (req) => {
+  app.post(`${PATH}/mfa/verify`, async (req, reply) => {
     limit(req.ip);
     const s = await session(req);
     const { code } = z.object({ code: z.string().regex(/^\d{6}$/, 'Enter the 6 digits') }).parse(req.body);
@@ -83,16 +87,21 @@ export function platformRoutes(app: FastifyInstance): void {
       await preAuth('select op_failed($1,$2,$3)', [s.operator_id, 'code', req.ip]);
       fail(401, 'That code is not right. Codes change every 30 seconds.');
     }
+    // This browser is known from now on, so a stranger guessing the password from elsewhere cannot shut it out.
+    const mark = newToken();
+    await preAuth('select op_remember($1,$2)', [key(req), sha256(mark)]);
+    reply.setCookie(DEVICE, mark, { path: PATH, httpOnly: true, sameSite: 'strict', secure: config.baseUrl.startsWith('https:'), maxAge: 390 * 24 * 3600 });
     return { ok: true };
   });
   app.post(`${PATH}/logout`, async (req, reply) => {
     await preAuth('select op_logout($1)', [key(req)]);
-    reply.clearCookie(COOKIE, { path: PATH });
+    reply.clearCookie(SESSION, { path: PATH, secure: SESSION !== COOKIE });
     return { ok: true };
   });
   app.post(`${PATH}/setup`, async (req) => {
     limit(req.ip);
     const b = z.object({ token: z.string().max(100), password }).parse(req.body);
+    checkStrength(b.password);
     if (!(await preAuth('select op_setup($1,$2) ok', [sha256(b.token), await hashPassword(b.password)]))[0].ok) fail(410, 'This link has expired or was already used');
     return { ok: true };
   });

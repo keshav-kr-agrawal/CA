@@ -102,3 +102,4 @@ dialog { border: 0; border-radius: 10px; padding: 0; background: var(--surface);
 .signin.wide { max-width: 34rem; margin-top: 6vh; } .signin-more { display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; margin-top: 1.4rem; }
 .platform { max-width: 68rem; margin: 0 auto; padding: 1.6rem 1.2rem 4rem; }
 mark { background: var(--wait-soft); color: inherit; border-radius: 3px; padding: 0 .1rem; } .found { border-left: 3px solid var(--line); padding-left: .8rem; margin: .6rem 0 1rem; overflow-wrap: anywhere; }
+.notices li.new { border-left: 3px solid var(--accent); padding-left: .8rem; } .codes { list-style: none; padding: .8rem 1rem; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: .4rem 1rem; background: var(--soft); border-radius: 8px; } button.chip { cursor: pointer; font: inherit; font-size: .84rem; }

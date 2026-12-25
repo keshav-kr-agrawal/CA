@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
 import { call } from '../api.ts';
 import { STATES } from '../format.ts';
-import { Check, Form, Input, Select, Text } from '../ui.tsx';
+import { Button, Check, Form, Input, Select, Text } from '../ui.tsx';
 
-type Step = 'password' | 'code' | 'enrol' | 'forgot' | 'mailed' | 'register' | 'asked';
+type Step = 'password' | 'code' | 'enrol' | 'forgot' | 'mailed' | 'register' | 'asked' | 'recover' | 'codes';
 /** Used by firms and, with `platform`, by whoever runs the platform. The two never share an account or a session. */
 export function SignIn({ onDone, platform }: { onDone: () => void; platform?: boolean }) {
   const api = platform ? '/api/platform' : '/api';
   const [step, set] = useState<Step>(location.pathname === '/register' && !platform ? 'register' : 'password');
   const [enrol, setEnrol] = useState<{ secret: string; qr: string }>();
+  const [codes, setCodes] = useState<string[]>([]);
   const [offer, setOffer] = useState<{ signup: boolean; reset: boolean }>();
   useEffect(() => { if (!platform) { document.title = step === 'register' ? 'Register your firm' : 'Sign in'; void call('GET', '/api/public').then(setOffer, () => {}); } }, [step === 'register']);
   const back = <p><button className="link" onClick={() => { if (location.pathname === '/register') history.replaceState(null, '', '/'); set('password'); }}>Back to sign in</button></p>;
@@ -28,13 +29,21 @@ export function SignIn({ onDone, platform }: { onDone: () => void; platform?: bo
       <Input label="Firm name" name="firm_name" required maxLength={200} autoFocus /><div className="cols"><Select label="State" name="state" options={STATES.map((s) => [s, s])} /><Input label="ICAI firm registration no." name="frn" placeholder="123456W" /></div>
       <div className="cols"><Input label="Your name" name="admin_name" autoComplete="name" required /><Input label="Your email" name="admin_email" type="email" autoComplete="email" required /><Input label="Phone" name="phone" type="tel" autoComplete="tel" /></div><Text label="Anything we should know" name="note" rows={2} hint="For example how many people and clients. Do not write about a client here." /></Form>{back}</div>;
   if (step === 'asked') return <div className="signin"><h1>Thank you</h1><p>We have your details and will check them. If all is well, the link to choose your password goes to the email you gave.</p>{back}</div>;
+  if (step === 'recover')
+    return <div className="signin"><h1>Use a recovery code</h1><p>These are the codes you were given when you set up your authenticator. Each works once, and lets you set up a new one.</p><Form submit="Continue" onSave={async (v) => { await call('POST', '/api/mfa/recover', v); setEnrol(await call('POST', '/api/mfa/enrol', {})); set('enrol'); }}><Input label="Recovery code" name="code" className="mono" autoComplete="off" placeholder="ABCD-EFGH-JKLM" required autoFocus /></Form><p className="small muted">No codes left? An administrator of your firm can reset your sign-in.</p><p><button className="link" onClick={() => set('code')}>Back</button></p></div>;
+  if (step === 'codes') return <div className="signin"><h1>Keep these safe</h1><RecoveryCodes codes={codes} /><Button kind="main" onClick={onDone}>I have saved them</Button></div>;
   return (
     <div className="signin">
       <h1>{step === 'enrol' ? 'Set up your authenticator' : 'Enter your code'}</h1>
       {enrol && step === 'enrol' && <><p>Scan this with Google Authenticator, Microsoft Authenticator or any similar app. You will need a code from it each time you sign in.</p><img className="qr" src={enrol.qr} alt="QR code for your authenticator app" width={220} height={220} /><p className="small muted">Cannot scan? Type this key into the app: <span className="mono" style={{ overflowWrap: 'anywhere' }}>{enrol.secret}</span></p></>}
-      <Form submit="Continue" onSave={async (v) => { await call('POST', `${api}/mfa/verify`, v); onDone(); }}><Input label="6-digit code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required autoFocus /></Form>
+      <Form submit="Continue" onSave={async (v) => { await call('POST', `${api}/mfa/verify`, v); if (step !== 'enrol' || platform) return onDone(); setCodes((await call('POST', '/api/recovery-codes', {})).codes); set('codes'); }}><Input label="6-digit code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required autoFocus /></Form>
+      {step === 'code' && !platform && <p><button className="link" onClick={() => set('recover')}>I do not have my phone</button></p>}
     </div>
   );
+}
+export function RecoveryCodes({ codes }: { codes: string[] }) {
+  const save = () => { const a = document.createElement('a'); a.href = `data:text/plain;charset=utf-8,${encodeURIComponent(`Recovery codes. Each works once.\n\n${codes.join('\n')}\n`)}`; a.download = 'recovery-codes.txt'; a.click(); };
+  return <><p>If you lose your phone, one of these codes lets you back in. Each works once. Print them or keep them somewhere that is not this computer. They are not shown again.</p><ul className="codes mono">{codes.map((c) => <li key={c}>{c}</li>)}</ul><div className="row" style={{ margin: '.8rem 0' }}><Button onClick={save}>Save as a file</Button><Button onClick={() => print()}>Print</Button></div></>;
 }
 
 export function Setup({ url = '/api/setup', home = '/' }: { url?: string; home?: string }) {

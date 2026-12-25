@@ -10,6 +10,7 @@ import { fail, found } from '../errors.ts';
 import { blank, limiter, onlyMine, route, text, uuid } from '../http.ts';
 import * as storage from '../storage.ts';
 import { kickTextExtraction } from '../jobs.ts';
+import { admins, tell } from '../tell.ts';
 
 export const CHUNK = 512 * 1024;
 /** What one client, and all clients of a firm together, can send through links in a day. A link needs no sign-in, so it must not be able to fill the disk. */
@@ -46,6 +47,11 @@ async function putPart(t: Tx, id: string, offset: number, bytes: Buffer, who: { 
   for (let i = 0; i <= u.parts; i++) parts.push(await storage.get(key, `${dir}/${i}`));
   const doc = await addDocument(t, { groupId: u.client_group_id, entityId: u.entity_id, taskId: u.task_id, itemId: u.checklist_item_id, supersedesId: u.supersedes_id, source: u.source, filename: u.filename, bytes: Buffer.concat(parts), userId: u.user_id, linkId: u.link_id });
   await t.q('update uploads set received=$2, parts=parts+1, document_id=$3 where id=$1', [id, received, doc.id]);
+  // Whoever prepares the work hears about it once, however many files come.
+  if (who.linkId && !doc.duplicate) {
+    const k = await t.one(`select k.id, k.assigned_to from documents d join tasks k on k.id = d.task_id where d.id=$1 and not exists (select 1 from notifications n where n.task_id = k.id and n.kind='client_sent' and n.read_at is null)`, [doc.id]);
+    if (k) await tell(t, [k.assigned_to], 'client_sent', { task: k.id });
+  }
   await storage.remove(dir);
   kickTextExtraction(t.ctx.firmId);
   return { received, document_id: doc.id, duplicate: doc.duplicate };
@@ -63,6 +69,15 @@ export function sendFile(reply: FastifyReply, name: string, mime: string, bytes:
     .send(bytes);
 }
 
+export const DOCUMENTS_A_DAY = 500;
+/** Counts what one person opens in a day. Admins hear when it is unusual, and at the limit it stops until tomorrow or until an admin raises it. */
+async function countOpen(t: Tx, userId: string, name: string): Promise<void> {
+  const max = Number((await t.one(`select settings ->> 'documents_a_day' n from firms`))!.n ?? DOCUMENTS_A_DAY);
+  const n = (await t.one('insert into document_opens (firm_id, user_id, day, n) values ($1,$2,app_today(),1) on conflict (user_id, day) do update set n = document_opens.n + 1 returning n', [t.ctx.firmId, userId]))!.n as number;
+  if (n > max) fail(429, `You have opened ${max} documents today, which is the most your firm allows. An administrator can raise the limit in Settings.`);
+  if (n === Math.ceil(max / 2) || n === max) await tell(t, await admins(t), 'security', { detail: { what: 'many_documents', says: `${name} has opened ${n} documents today${n === max ? ' and cannot open more until tomorrow' : `. It stops at ${max}`}.`, about: userId } });
+}
+
 export function documentRoutes(app: FastifyInstance): void {
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: CHUNK + 1024 }, (_r, body, done) => done(null, body));
 
@@ -76,7 +91,8 @@ export function documentRoutes(app: FastifyInstance): void {
   route(app, 'PUT', '/api/uploads/:id', { query: z.object({ offset: z.coerce.number().int().min(0) }) }, ({ t, params, query, req, user }) =>
     putPart(t, params.id!, query.offset, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), { userId: user.id }));
 
-  route(app, 'GET', '/api/documents/:id/file', { query: z.object({ download: z.string().optional() }) }, async ({ t, params, query, reply }) => {
+  route(app, 'GET', '/api/documents/:id/file', { query: z.object({ download: z.string().optional() }) }, async ({ t, params, query, reply, user }) => {
+    await countOpen(t, user.id, user.name);
     const { row, bytes } = await readDocument(t, params.id!);
     await t.event(query.download ? 'download' : 'read', 'documents', row.id, row.client_group_id);
     return () => sendFile(reply, row.filename, row.mime, bytes, !!query.download);

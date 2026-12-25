@@ -15,6 +15,8 @@ export interface Ctx {
   actor?: string;
   ip?: string;
   ua?: string;
+  /** A page that takes longer than this many seconds in the database is stopped, so that nobody can tie it up. */
+  seconds?: number;
   /** Test hook: pretend today is this date. */
   today?: string;
 }
@@ -22,6 +24,8 @@ export interface Ctx {
 export class Tx {
   readonly ctx: Ctx;
   private client: pg.PoolClient;
+  /** Run once the transaction has been saved, and not at all if it was not. For email. */
+  readonly later: (() => unknown)[] = [];
   constructor(ctx: Ctx, client: pg.PoolClient) {
     this.ctx = ctx;
     this.client = client;
@@ -79,6 +83,16 @@ export class Tx {
     await this.set('app.system', was);
     return r;
   }
+  /** Look at something with the eyes of another member of staff. */
+  async asUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+    const was = (await this.one<{ u: string | null; s: string | null }>(`select current_setting('app.user_id', true) u, current_setting('app.system', true) s`))!;
+    await this.set('app.user_id', userId);
+    await this.set('app.system', '');
+    const r = await fn();
+    await this.set('app.user_id', was.u ?? '');
+    await this.set('app.system', was.s ?? '');
+    return r;
+  }
   async today(): Promise<string> {
     return (await this.one<{ d: string }>('select app_today() d'))!.d;
   }
@@ -107,11 +121,13 @@ export async function tx<T>(ctx: Ctx, fn: (t: Tx) => Promise<T>, from: pg.Pool =
       await client.query(
         `select set_config('app.firm_id',$1,true), set_config('app.user_id',$2,true), set_config('app.system',$3,true),
                 set_config('app.actor',$4,true), set_config('app.ip',$5,true), set_config('app.ua',$6,true), set_config('app.today',$7,true),
-                set_config('app.bulk','',true)`,
-        [ctx.firmId, ctx.userId ?? '', ctx.system ? 'on' : '', ctx.actor ?? '', ctx.ip ?? '', (ctx.ua ?? '').slice(0, 300), ctx.today ?? process.env.APP_TODAY ?? ''],
+                set_config('app.bulk','',true), set_config('statement_timeout',$8,true)`,
+        [ctx.firmId, ctx.userId ?? '', ctx.system ? 'on' : '', ctx.actor ?? '', ctx.ip ?? '', (ctx.ua ?? '').slice(0, 300), ctx.today ?? process.env.APP_TODAY ?? '', `${(ctx.seconds ?? 0) * 1000}`],
       );
-      const result = await fn(new Tx(ctx, client));
+      const t = new Tx(ctx, client);
+      const result = await fn(t);
       await client.query('commit');
+      for (const f of t.later) void (async () => f())().catch((e) => console.error(JSON.stringify({ level: 'error', job: 'after saving', code: e.code })));
       return result;
     } catch (e: any) {
       await client.query('rollback').catch((r) => (broken = r));

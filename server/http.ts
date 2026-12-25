@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { isIP } from 'node:net';
 import { z } from 'zod';
 import { tx, type Tx } from './db.ts';
 import { AppError, fail } from './errors.ts';
@@ -31,6 +32,11 @@ export interface Session {
   user_id: string;
   mfa_ok: boolean;
   shared_device: boolean;
+  /** When this session last gave an authenticator code. */
+  confirmed_at: Date | null;
+  may_enrol: boolean;
+  /** The person has an authenticator, so they can be asked for a code. */
+  enrolled: boolean;
 }
 declare module 'fastify' {
   interface FastifyRequest {
@@ -54,6 +60,8 @@ interface Options<B extends z.ZodType, Q extends z.ZodType> {
   can?: Perm;
   /** Anyone who runs work or clients, as opposed to only doing the tasks given to them. */
   office?: boolean;
+  /** Something a thief with a stolen session would want: asks for an authenticator code unless one was given in the last ten minutes. */
+  fresh?: boolean;
   body?: B;
   query?: Q;
   /**
@@ -87,6 +95,15 @@ export async function activeStaff(t: Tx, ids: (string | null | undefined)[], nee
   if (no) throw new AppError(422, `${no.name} does not have permission to review and approve work. An administrator can give it in Settings.`);
 }
 
+/** A stolen cookie or an unattended screen gets no further than this. */
+export function needFresh(req: FastifyRequest): void {
+  const s = req.session;
+  if (s?.enrolled && !(s.confirmed_at && Date.now() - s.confirmed_at.getTime() < 10 * 60_000)) throw new AppError(403, 'Enter a code from your authenticator to continue', { confirm: true });
+}
+/** The address a request came from, without the prefix an IPv4 address gets on an IPv6 socket. */
+export const address = (req: FastifyRequest): string | null => { const a = req.ip.replace(/^::ffff:(?=\d+\.)/i, ''); return isIP(a) ? a : null; };
+
+const everyone = limiter(1500, 60_000, 'Too many requests. Wait a minute.');
 export const loadUser = (t: Tx, id: string) => t.one<User>(`select id, name, roles, array(select p from unnest($2::text[]) p where user_can(users.id, p)) perms from users where id=$1 and status='active'`, [id, PERMS]);
 
 export function route<B extends z.ZodType = z.ZodUndefined, Q extends z.ZodType = z.ZodUndefined>(
@@ -103,12 +120,14 @@ export function route<B extends z.ZodType = z.ZodUndefined, Q extends z.ZodType 
       const s = req.session;
       if (!s) throw new AppError(401, 'Sign in to continue');
       if (!s.mfa_ok) throw new AppError(401, 'Finish signing in with your authenticator code');
+      everyone(s.user_id);
+      if (opts.fresh) needFresh(req);
       for (const [k, v] of Object.entries(req.params as Record<string, string>))
         if (/id$/i.test(k) && !uuid.safeParse(v).success) throw new AppError(404, 'Not found');
       let body: any = opts.body ? opts.body.parse(req.body ?? {}) : undefined;
       if (body && (opts.partial ?? method === 'PATCH')) body = Object.fromEntries(Object.entries(body).filter(([k]) => k in (req.body as object)));
       const query = opts.query ? opts.query.parse(req.query ?? {}) : undefined;
-      const result = await tx({ firmId: s.firm_id, userId: s.user_id, ip: req.ip, ua: req.headers['user-agent'] }, async (t) => {
+      const result = await tx({ firmId: s.firm_id, userId: s.user_id, ip: req.ip, ua: req.headers['user-agent'], seconds: 60 }, async (t) => {
         const user = (await loadUser(t, s.user_id)) ?? fail(401, 'Sign in to continue');
         if (opts.roles && !has(user, ...opts.roles)) throw new AppError(403, 'Your role does not allow this');
         if (opts.office && !office(user)) throw new AppError(403, 'Your role does not allow this');
@@ -124,17 +143,18 @@ export function route<B extends z.ZodType = z.ZodUndefined, Q extends z.ZodType 
 
 /**
  * Slows password guessing. Every try counts before the password is looked at, whether or not the account exists, so the answer gives
- * nothing away and tries sent together gain nothing. Eight in 15 minutes from one place and fifty from everywhere: a stranger who
- * keeps guessing locks out themselves, not the person whose address it is. Returns what to call when the password was right.
+ * nothing away and tries sent together gain nothing. Eight in 15 minutes from one place and fifty from everywhere. A stranger with many
+ * addresses can use up the fifty, so a browser the person has signed in with before does not count towards them and is not stopped by
+ * them. Returns what to call when the password was right.
  */
 export function guessing() {
   const here = limiter(8, 15 * 60_000, 'Too many attempts. Try again in 15 minutes.');
   const anywhere = limiter(50, 15 * 60_000, 'Too many attempts. Try again in 15 minutes.');
-  return (email: string, ip: string) => {
+  return (email: string, ip: string, known = false) => {
     const who = email.trim().toLowerCase();
     here(`${ip} ${who}`);
-    anywhere(who);
-    return () => { here.clear(`${ip} ${who}`); anywhere.clear(who); };
+    if (!known) anywhere(who);
+    return () => { here.clear(`${ip} ${who}`); if (!known) anywhere.clear(who); };
   };
 }
 

@@ -10,14 +10,27 @@ x-app: &app
   INBOUND_SECRET: "${INBOUND_SECRET:-}"
   TRUST_PROXY: "true"
   SIGNUP: "${SIGNUP:-on}"
+  CLAMAV_HOST: "${CLAMAV_HOST:-}"
+  SECURITY_CONTACT: "${SECURITY_CONTACT:-}"
+# If someone broke into a container they would find nothing to write to, no way to become root, and no more of the machine than it needs.
+x-locked: &locked
+  read_only: true
+  tmpfs: [ /tmp ]
+  cap_drop: [ ALL ]
+  security_opt: [ "no-new-privileges:true" ]
+  pids_limit: 200
 services:
   db:
     image: postgres:16
     restart: unless-stopped
+    networks: [ inside ]
+    security_opt: [ "no-new-privileges:true" ]
     environment: { POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}", OWNER_PASSWORD: "${OWNER_PASSWORD:?}", APP_PASSWORD: "${APP_PASSWORD:?}" }
     volumes: [ "db:/var/lib/postgresql/data", "./deploy/init-roles.sh:/docker-entrypoint-initdb.d/init-roles.sh:ro" ]
     healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ca_owner", "-d", "ca"], interval: 5s, retries: 20 }
   migrate:
+    <<: *locked
+    networks: [ inside ]
     build: .
     image: ca-practice
     command: ["node", "server/migrate.ts"]
@@ -27,23 +40,38 @@ services:
       OWNER_DATABASE_URL: "postgres://ca_owner:${OWNER_PASSWORD}@db/ca"
     depends_on: { db: { condition: service_healthy } }
   app:
+    <<: *locked
+    networks: [ inside, outside ]
     image: ca-practice
     restart: unless-stopped
     environment: *app
     volumes: [ "files:/data" ]
     depends_on: { migrate: { condition: service_completed_successfully } }
+  # Only this one can be reached from the internet, and it cannot reach the database.
   web:
+    <<: *locked
+    cap_add: [ NET_BIND_SERVICE ]
+    networks: [ outside ]
     image: caddy:2
     restart: unless-stopped
     environment: { DOMAIN: "${DOMAIN}" }
     ports: [ "80:80", "443:443" ]
-    volumes: [ "caddy:/data", "./Caddyfile:/etc/caddy/Caddyfile:ro" ]
+    volumes: [ "caddy:/data", "caddy-config:/config", "./Caddyfile:/etc/caddy/Caddyfile:ro" ]
     depends_on: [ app ]
+  # Virus scanner. Needs about 2 GB of memory. Switched on with COMPOSE_PROFILES=scan and CLAMAV_HOST=clamav:3310 in .env.
+  clamav:
+    image: clamav/clamav:stable
+    profiles: [ scan ]
+    restart: unless-stopped
+    networks: [ inside, outside ]
+    volumes: [ "clamav:/var/lib/clamav" ]
   # docker compose run --rm backup            writes one encrypted backup into ./backups
   # docker compose run --rm backup sh /scripts/restore.sh /backups/<file>
   backup:
     image: postgres:16
     profiles: [ tools ]
+    networks: [ inside ]
+    security_opt: [ "no-new-privileges:true" ]
     entrypoint: []
     command: ["sh", "/scripts/backup.sh"]
     environment:
@@ -55,4 +83,5 @@ services:
     volumes: [ "files:/data", "./backups:/backups", "./scripts:/scripts:ro" ]
     depends_on: { db: { condition: service_healthy } }
 secrets: { backup_passphrase: { file: ./backup-passphrase } }
-volumes: { db: {}, files: {}, caddy: {} }
+networks: { inside: { internal: true }, outside: {} }
+volumes: { db: {}, files: {}, caddy: {}, caddy-config: {}, clamav: {} }

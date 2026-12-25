@@ -1,5 +1,6 @@
 import type { Tx } from '../db.ts';
 import { fail } from '../errors.ts';
+import { tell } from '../tell.ts';
 
 export interface AssignPatch { assigned_to?: string; reviewer_id?: string | null; signer_id?: string | null; due_on?: string; priority?: number }
 
@@ -23,9 +24,13 @@ export async function assignTasks(t: Tx, ids: string[], p: AssignPatch, strict: 
     if (blocked) fail(409, `${blocked.name} is blocked from ${blocked.client}, so cannot be given its work`);
   }
   // Handing work to its own reviewer: the client's partner reviews instead, unless that is also the owner.
-  return t.run(`update tasks k set assigned_to = coalesce($2::uuid, k.assigned_to), signer_id = case when $5::boolean then $6::uuid else k.signer_id end,
+  const n = await t.run(`update tasks k set assigned_to = coalesce($2::uuid, k.assigned_to), signer_id = case when $5::boolean then $6::uuid else k.signer_id end,
       due_on = coalesce($7::date, k.due_on), priority = coalesce($8::int, k.priority),
       reviewer_id = case when $3::boolean then $4::uuid when k.reviewer_id = coalesce($2::uuid, k.assigned_to) then nullif(g.primary_partner_id, k.reviewer_id) else k.reviewer_id end
     from client_groups g where g.id = k.client_group_id and k.id = any($1::uuid[])`,
     [fits.map((k) => k.id), p.assigned_to ?? null, p.reviewer_id !== undefined, p.reviewer_id ?? null, p.signer_id !== undefined, p.signer_id ?? null, p.due_on ?? null, p.priority ?? null]);
+  // One piece of work is named; more are counted. Work given out in the background is counted once, when it is all done.
+  const given = p.assigned_to ? fits.filter((k) => k.assigned_to !== p.assigned_to) : [];
+  if (strict && given.length) await tell(t, [p.assigned_to], given.length === 1 ? 'assigned' : 'assigned_many', given.length === 1 ? { task: given[0]!.id } : { detail: { n: given.length } });
+  return n;
 }

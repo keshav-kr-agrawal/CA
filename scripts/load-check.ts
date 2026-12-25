@@ -76,7 +76,7 @@ const size = (await owner.query(`select (select count(*) from client_groups) cli
 console.log(`${size.clients} clients, ${size.work} pieces of work, ${size.open} open, database ${size.size}`);
 
 const app = await buildApp();
-const login = async (email: string) => (await app.inject({ method: 'POST', url: '/api/login', headers: { 'x-ca': '1' }, payload: { email, password: PW } })).cookies[0]!.value;
+const login = async (email: string) => (await app.inject({ method: 'POST', url: '/api/login', headers: { 'x-ca': '1' }, payload: { email, password: PW } })).cookies.find((c) => c.name === 'ca_session')!.value;
 const call = async (s: string, method: string, url: string, body?: unknown) => {
   const r = await app.inject({ method: method as any, url, payload: body as any, headers: { 'x-ca': '1', cookie: `ca_session=${s}` } });
   if (r.statusCode !== 200) throw new Error(`${url}: ${r.statusCode} ${r.body.slice(0, 200)}`);

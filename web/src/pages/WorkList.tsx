@@ -113,7 +113,7 @@ export function AssignDialog({ tasks, filter, onClose }: { tasks: any[]; filter?
       <input autoFocus aria-label="Person" placeholder="Type a name" value={q} onChange={(e) => { setQ(e.target.value); setAt(0); }} onKeyDown={(e) => {
         if (e.key === 'ArrowDown') { e.preventDefault(); setAt((a) => Math.min(list.length - 1, a + 1)); } else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((a) => Math.max(0, a - 1)); } else if (e.key === 'Enter' && list[at]) void assign(list[at]);
       }} />
-      <div style={{ marginTop: '.5rem' }}>{list.map((p: any, i: number) => <button key={p.user_id} type="button" className={`pick ${i === at ? 'on' : ''}`} onClick={() => assign(p)}><span>{p.name}{p.minutes_7d + minutes > p.capacity && <span className="risk-text small"> would be over capacity</span>}</span><Load minutes={p.minutes_7d} capacity={p.capacity} /><span className="small muted n">{hours(p.minutes_7d)}</span></button>)}</div>
+      <div style={{ marginTop: '.5rem' }}>{list.map((p: any, i: number) => <button key={p.user_id} type="button" className={`pick ${i === at ? 'on' : ''}`} onClick={() => assign(p)}><span>{p.name} {p.away && <span className="chip wait">Away {day(p.away.from_day)}{p.away.to_day !== p.away.from_day && ` to ${day(p.away.to_day)}`}</span>}{p.minutes_7d + minutes > p.capacity && <span className="risk-text small"> would be over capacity</span>}</span><Load minutes={p.minutes_7d} capacity={p.capacity} /><span className="small muted n">{hours(p.minutes_7d)}</span></button>)}</div>
     </Dialog>
   );
 }

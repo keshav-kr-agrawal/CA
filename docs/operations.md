@@ -112,6 +112,21 @@ For replies to file themselves, set `INBOUND_DOMAIN` and `INBOUND_SECRET`, and h
 - `x-ca-digest`: hex SHA-256 of the message
 - `x-ca-signature`: hex HMAC-SHA256, keyed with the secret, of the recipient, a newline, then the digest
 
+## Virus scanning
+
+ClamAV checks every file before it is kept. It needs about 2 GB more memory. Put these two lines in `.env` and start again:
+
+```
+COMPOSE_PROFILES=scan
+CLAMAV_HOST=clamav:3310
+```
+
+It downloads its virus list on first start, which takes a few minutes. Until it is ready, and whenever it is down, uploads are refused with a message to try again.
+
+## Morning email
+
+With email set up, each person who has something to do gets a short email on working mornings: how many filings are overdue, due today or waiting for them. It names no client. Anyone can switch theirs off under My account.
+
 ## Backups
 
 ```bash
@@ -156,6 +171,8 @@ The restore refuses to run if there is anything in the target. The last command 
 | `HOSTING_REGION` | Shown to the firm as the place its data is stored |
 | `TRUST_PROXY` | `true` only behind your own web server, or the number of web servers in front of the app |
 | `SIGNUP` | `off` hides "Register your firm" |
+| `CLAMAV_HOST` | The virus scanner, above |
+| `SECURITY_CONTACT` | Where someone who finds a security hole should write, as an email address. Shown at `/.well-known/security.txt` |
 | `SMTP_URL`, `MAIL_FROM`, `INBOUND_DOMAIN`, `INBOUND_SECRET` | Email, above |
 | `PORT`, `HOST` | Where the app listens |
 

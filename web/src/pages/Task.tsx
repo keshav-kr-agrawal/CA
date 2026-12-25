@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'wouter';
-import { send, useData } from '../api.ts';
+import { call, refresh, send, useData } from '../api.ts';
 import { day, hours, num, period, relative, time, words } from '../format.ts';
-import { act, ActionButton, Button, Check, DocLink, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Status, Text, Uploader, useCan, useMe } from '../ui.tsx';
+import { act, ActionButton, Button, Check, copy, Dialog, DocLink, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Status, Text, Uploader, useCan, useMe } from '../ui.tsx';
 import { BlockDialog } from './MyWork.tsx';
 import { AssignDialog } from './WorkList.tsx';
 
@@ -19,6 +19,8 @@ export function TaskPage({ id }: { id: string }) {
   const [assigning, setAssigning] = useState(false);
   const d = r.data;
   useEffect(() => { if (d && location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'center' }); }, [!!d]);
+  // Seeing the work is reading the notices about it.
+  useEffect(() => { if (d) void call('POST', '/api/notifications/read', { task: id }).then(refresh, () => {}); }, [!!d]);
   if (r.error === 'Task not found') return <Page title="Not on your list"><p>This task does not exist, or it is no longer yours. Finished work and work handed to someone else leaves your list.</p><p><Link href="/">Back to my work</Link></p></Page>;
   if (!d) return <Page title="Task"><Loading of={r} /></Page>;
   const { item: w, task, checklist, versions, reviews, filing } = d;
@@ -39,6 +41,7 @@ export function TaskPage({ id }: { id: string }) {
           {w.status === 'in_progress' && mine && <SubmitWork d={d} api={api} />}
           {w.status === 'in_review' && <Review d={d} api={api} user={user} can={can} />}
           {w.status === 'approved' && <Filing d={d} api={api} today={today} />}
+          <ClientAnswer d={d} api={api} can={can} />
           {w.status === 'filed' && w.verification_status === 'pending' && <div className="next" id="file"><h2>Next: verify the return</h2><p>It is filed but not verified. The department treats an unverified return as not filed.</p>
             <Form submit="Record verification" done="Verified" onSave={(v) => send('POST', api('verify'), v)}><div className="cols"><Select label="How" name="method" options={Object.fromEntries(['Aadhaar OTP', 'Net banking', 'Bank account EVC', 'DSC', 'ITR-V posted to CPC'].map((x) => [x, x]))} /><Input label="Date" name="verified_on" type="date" max={today} defaultValue={today} required /></div></Form></div>}
           {filing && <Section title="Filing"><div className="panel"><Evidence f={filing} doc={d.documents.find((x: any) => x.id === filing.evidence_document_id)} />{can.message && <div className="row" style={{ marginTop: '.8rem' }}><ActionButton run={() => send('POST', api('tell-client'))} done={(x) => (x.channel === 'email' ? 'Email queued' : <>Ready to send. <Link href="/chase?tab=outbox">Open the outbox</Link></>)}>Tell the client</ActionButton>{can.approve && <Popup label="Reopen" title="Reopen this work">{(close) => <Form submit="Reopen" kind="danger" after={close} done="Reopened" onSave={(v) => send('POST', api('reopen'), v)}><Select label="Reason" name="cause" options={{ defect_raised: 'The department raised a defect', notice_received: 'A notice arrived about this filing', recorded_in_error: 'The filing was recorded by mistake' }} /><Text label="Details" name="note" required /></Form>}</Popup>}</div>}</div></Section>}
@@ -51,6 +54,7 @@ export function TaskPage({ id }: { id: string }) {
           <Section title="Files" actions={<Uploader meta={{ task_id: id }} label="Add file" camera />}>
             {d.documents.length ? <ul className="plain-list panel">{d.documents.map((x: any) => <li key={x.id} className="between"><span><DocLink d={x} /></span><span className="small muted">{x.uploaded_by_name ?? words(x.source)}, {time(x.received_at)} {open && <Uploader meta={{ task_id: id, supersedes_id: x.id }} label="New version" kind="quiet" />}</span></li>)}</ul> : <Empty>No files yet.</Empty>}
           </Section>
+          <Discussion d={d} api={api} />
           <History d={d} />
         </div>
 
@@ -173,6 +177,7 @@ function Filing({ d, api, today }: { d: any; api: (p: string) => string; today: 
   return (
     <div className="next" id="file"><h2>Next: file it, then record the proof</h2>
       {needsUdin && <p className="wait-text">Record the UDIN before the filing.</p>}
+      {d.approvals[0]?.status === 'waiting' && <p className="wait-text">The client has not answered yet. See below.</p>}{d.approvals[0]?.status === 'changes' && d.approvals[0].version === w.current_version && <p className="risk-text">The client asked for changes to these figures. See below before filing.</p>}
       {!none && !ack && d.found_ack.map((a: any) => <div key={a.value} className="found"><p>Read from <DocLink d={a.document} />: <span className="mono">{a.around.split(a.value)[0]}<mark>{a.value}</mark>{a.around.split(a.value).slice(1).join(a.value)}</span></p><Button onClick={() => { setAck(a.value); setCopyId(a.document.id); }}>I checked it, use this number</Button></div>)}
       <Form submit="Record filing" done="Filing recorded" onSave={(v) => send('POST', api('file'), v)}>
         <div className="cols">{!none && <Input label={ACK[d.template?.ack_type ?? 'OTHER']!} name="ack_value" required className="mono" autoComplete="off" value={ack} onChange={(e) => setAck(e.target.value)} />}<Input label="Filed on" name="filed_on" type="date" max={today} defaultValue={today} required /></div>
@@ -199,6 +204,38 @@ function Udin({ d, api, today }: { d: any; api: (p: string) => string; today: st
       {d.udins.length ? <ul className="plain-list panel">{d.udins.map((u: any) => <li key={u.id}><Mono>{u.udin}</Mono>{u.revoked_at && <span className="chip risk"> Revoked</span>}<p className="small muted">{u.document_type}, signed {day(u.signed_on, true)} by {u.signer_name}</p></li>)}</ul> : <p className="wait-text">Needed before this can be completed.</p>}
     </Section>
   );
+}
+
+/** The client's own yes, asked for once the figures are final and before they are filed. */
+function ClientAnswer({ d, api, can }: { d: any; api: (p: string) => string; can: any }) {
+  const a = d.approvals[0];
+  const ready = d.item.status === 'approved' && can.message;
+  const [sent, setSent] = useState<any>(null);
+  if (!a && !ready) return null;
+  const files = d.documents.filter((x: any) => !x.purged_at);
+  return <Section title="The client's approval" actions={ready && <Popup label={a ? 'Ask again' : 'Ask the client'} title="Ask the client to approve this">{(close) => <Form submit="Send" after={close} onSave={async (v) => setSent(await send('POST', api('ask-client'), v))}><p>The client gets a link to a page with the key figures{files.length > 0 && ' and the file you choose'}. It opens with the last 5 characters of the PAN and works for 14 days.</p>{files.length > 0 && <Select label="File to show" name="document_id" empty="None, only the figures" options={files.map((x: any) => [x.id, x.filename])} />}<Text label="Note to the client" name="note" maxLength={1000} hint="Optional" /></Form>}</Popup>}>
+    {!a ? <p className="small muted">Not asked. The client can say yes to the figures through a link, and it is kept here with the name, time and address.</p> : <div className="panel">
+      {a.status === 'approved' ? <p><span className="chip done">Approved</span> version {a.version} by <b>{a.answered_name}</b>, {time(a.answered_at)} <span className="muted small">from {a.answered_ip}</span></p>
+        : a.status === 'changes' ? <p><span className="chip risk">Asked for changes</span> to version {a.version}: {a.answered_name}, {time(a.answered_at)}</p>
+        : a.status === 'withdrawn' ? <p><span className="chip">Withdrawn</span> version {a.version} was sent {time(a.asked_at)} and is no longer the one to approve.</p>
+        : a.tries >= 5 ? <p><span className="chip risk">Link closed</span> after five wrong tries at the PAN. Ask again to send a new one.</p>
+        : a.expired ? <p><span className="chip risk">No answer</span> The link sent {time(a.asked_at)} has expired.</p>
+        : <div className="between"><p><span className="chip wait">Waiting</span> {a.contact ?? 'The client'} was sent version {a.version} {time(a.asked_at)} by {a.asked_by}{a.opened_at ? `, opened ${time(a.opened_at)}` : ', not opened yet'}</p>{can.message && <ActionButton kind="quiet" run={() => send('POST', `/api/approvals/${a.id}/withdraw`)} done="Withdrawn">Withdraw</ActionButton>}</div>}
+      {a.comment && <p className="message">{a.comment}</p>}</div>}
+    {sent && <Dialog title={sent.channel === 'email' ? 'Email queued' : 'Ready to send'} onClose={() => setSent(null)}><p>{sent.channel === 'email' ? `${sent.contact} gets it in a moment.` : <>The WhatsApp message to {sent.contact} waits in the <Link href="/chase?tab=outbox">outbox</Link> for one tap.</>} If they ask what to type: <Mono>{sent.pan_ends}</Mono></p><p className="message mono small">{sent.url}</p><div className="actions"><Button kind="main" onClick={() => copy(sent.url)}>Copy the link</Button></div></Dialog>}
+  </Section>;
+}
+
+function Discussion({ d, api }: { d: any; api: (p: string) => string }) {
+  const { people, user } = useMe();
+  const [who, setWho] = useState<string[]>([]);
+  const [round, setRound] = useState(0);
+  const others = people.filter((p) => p.status === 'active' && p.id !== user.id && !who.includes(p.id));
+  return <Section title="Discussion">
+    {d.comments.length > 0 && <ul className="plain-list panel">{d.comments.map((c: any) => <li key={c.id}><span className="small muted"><b>{c.name}</b> {time(c.created_at)}{c.mentions.length > 0 && `, to ${c.mentions.join(', ')}`}</span><div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{c.body}</div></li>)}</ul>}
+    <Form key={round} submit="Post" onSave={async (v) => { await send('POST', api('comments'), { body: v.body, mentions: who }); setWho([]); setRound(round + 1); }}><Text label={d.comments.length ? 'Reply' : 'Write to the people on this work'} name="body" rows={2} required maxLength={4000} hint="The owner, reviewer and signer are told. The client never sees this." />
+      <div className="row">{who.map((id) => <button type="button" key={id} className="chip" onClick={() => setWho(who.filter((x) => x !== id))}>{people.find((p) => p.id === id)?.name} ×</button>)}<select aria-label="Tell someone else too" value="" onChange={(e) => setWho([...who, e.target.value])}><option value="">Tell someone else too</option>{others.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div></Form>
+  </Section>;
 }
 
 function History({ d }: { d: any }) {

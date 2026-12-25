@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useSearch } from 'wouter';
-import { send, useData } from '../api.ts';
+import { call, send, useData } from '../api.ts';
 import { day, hours, num, period, plural, rs, STATES } from '../format.ts';
 import { ActionButton, Button, Check, ClientPick, Empty, Form, Input, Loading, Page, Pager, Popup, Section, Select, useCan, useMe } from '../ui.tsx';
 
@@ -15,7 +15,7 @@ export function Billing() {
   const wip = useData(tab === 'wip' ? '/api/wip' : null);
   const fy = Number(today.slice(5, 7)) < 4 ? Number(today.slice(0, 4)) - 1 : Number(today.slice(0, 4));
   return (
-    <Page title="Billing" actions={<><Popup label="Export for Tally" title="Export invoices">{(close) => <form action="/api/export/invoices.csv" onSubmit={() => setTimeout(close, 100)}><div className="cols"><Input label="From" name="from" type="date" defaultValue={`${fy}-04-01`} required /><Input label="To" name="to" type="date" defaultValue={today} required /></div><p className="small muted">A CSV with one line per invoice and the tax split out. Map the columns once in your accounting software's import.</p><div className="actions"><Button type="submit" kind="main">Download</Button></div></form>}</Popup><BillMany today={today} /><NewInvoice today={today} /></>}>
+    <Page title="Billing" actions={<><Popup label="Export for Tally" title="Export invoices">{(close) => <Form submit="Download" after={close} onSave={async (v) => { await call('GET', '/api/confirm'); location.assign(`/api/export/invoices.csv?from=${v.from}&to=${v.to}`); }}><div className="cols"><Input label="From" name="from" type="date" defaultValue={`${fy}-04-01`} required /><Input label="To" name="to" type="date" defaultValue={today} required /></div><p className="small muted">A CSV with one line per invoice and the tax split out. Map the columns once in your accounting software's import.</p></Form>}</Popup><BillMany today={today} /><NewInvoice today={today} /></>}>
       <Drafts />
       <div className="tabs" role="tablist"><button role="tab" aria-selected={tab === 'invoices'} onClick={() => setTab('invoices')}>Invoices</button><button role="tab" aria-selected={tab === 'ageing'} onClick={() => setTab('ageing')}>Who owes what</button><button role="tab" aria-selected={tab === 'wip'} onClick={() => setTab('wip')}>Work against fees</button></div>
       {tab === 'invoices' && <><div className="filters"><select aria-label="Show" value={show} onChange={(e) => { setShow(e.target.value); setPage(0); }}><option value="status=unpaid">Unpaid</option><option value="over=0">Past due</option><option value="over=60">Over 60 days late</option><option value="status=draft">Drafts</option><option value="status=sent">All issued</option><option value="status=cancelled">Cancelled</option></select></div>
