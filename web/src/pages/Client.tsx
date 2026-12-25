@@ -31,7 +31,7 @@ export function ClientPage({ id }: { id: string }) {
 
       {tab === 'work' && <>
         <Section title="Open">{!work.data ? <Loading of={work} /> : <WorkTable rows={work.data.rows} today={today} empty="Nothing is open." />}</Section>
-        {(done.data?.rows.length ?? 0) > 0 && <Section title="Finished"><WorkTable rows={done.data!.rows} today={today} empty="" /></Section>}
+        {(done.data?.rows.length ?? 0) > 0 && <Section title="Finished" actions={can.office && <Popup label="Filing record" title="A record of what was filed" kind="quiet">{() => <FilingRecord c={c} today={today} />}</Popup>}><WorkTable rows={done.data!.rows} today={today} empty="" /></Section>}
       </>}
       {tab === 'entities' && <Entities c={c} can={can} id={id} today={today} />}
       {tab === 'documents' && <Section title="Documents" actions={g.status !== 'exited' && <Uploader meta={{ client_group_id: id }} label="Add file" camera />}>{c.documents.length ? <div className="scroll"><table className="stack"><thead><tr><th>File</th><th>For</th><th>Received</th><th>Keep until</th></tr></thead><tbody>{c.documents.map((d: any) => <tr key={d.id}><td><DocLink d={d} /></td><td>{d.task ? <Link href={`/t/${d.task_id}`}>{d.task}</Link> : <span className="muted">Not filed</span>}</td><td>{day(d.received_at, true)} <span className="muted small">{words(d.source)}</span></td><td data-l="Keep until">{day(d.retention_until, true)} <span className="muted small">{d.retention_basis}</span></td></tr>)}</tbody></table></div> : <Empty>No documents yet.</Empty>}</Section>}
@@ -40,6 +40,17 @@ export function ClientPage({ id }: { id: string }) {
       {tab === 'people' && <People c={c} id={id} can={can} today={today} />}
     </Page>
   );
+}
+
+/** A list on the firm's letterhead of what was filed and when, for the client or their bank. */
+function FilingRecord({ c, today }: { c: any; today: string }) {
+  const [e, setE] = useState(c.entities[0]?.id ?? '');
+  const [from, setFrom] = useState(`${Number(today.slice(0, 4)) - (today.slice(5) < '04' ? 1 : 0)}-04-01`);
+  const [to, setTo] = useState(today);
+  return <><p>Every filing in this time with its due date, the day it was done and its acknowledgement number. Late and open ones are shown too. It is a list, not a certificate.</p>
+    {c.entities.length > 1 && <Select label="For" value={e} onChange={(x) => setE(x.target.value)} options={c.entities.map((x: any) => [x.id, x.legal_name])} />}
+    <div className="cols"><Input label="Due from" name="from" type="date" value={from} onChange={(x) => setFrom(x.target.value)} /><Input label="Until" name="to" type="date" value={to} onChange={(x) => setTo(x.target.value)} /></div>
+    <div className="actions"><a className="btn main" href={`/print/record/${e}?from=${from}&to=${to}`} target="_blank" rel="noreferrer">Open it</a></div></>;
 }
 
 function WorkTable({ rows, today, empty }: { rows: any[]; today: string; empty: string }) {
@@ -85,7 +96,7 @@ function EntityCard({ e, c, can, edit, today }: { e: any; c: any; can: any; edit
         <dl className="facts">
           <dt>PAN</dt><dd>{e.pan ? <Mono>{e.pan}</Mono> : <span className="wait-text">Not recorded</span>}</dd>{e.tan && <><dt>TAN</dt><dd><Mono>{e.tan}</Mono></dd></>}{e.cin && <><dt>CIN / LLPIN</dt><dd><Mono>{e.cin}</Mono></dd></>}
           <dt>State, turnover</dt><dd>{e.state}, {TURNOVER[e.turnover_band]!.toLowerCase()}</dd>
-          <dt>Registrations</dt><dd>{regs.length ? regs.map((r: any) => <div key={r.id}>{r.type} <Mono>{r.identifier}</Mono> <span className="muted small">{r.state}{r.scheme && `, ${r.scheme === 'qrmp' ? 'quarterly' : r.scheme === 'regular' ? 'monthly' : r.scheme}`}{r.cancelled_on && `, cancelled ${day(r.cancelled_on, true)}`}</span> {edit && !r.cancelled_on && <Popup label="Change" title={r.identifier} kind="quiet">{(close) => <Form after={close} done={synced} onSave={(v) => send('PATCH', `/api/registrations/${r.id}`, v)}>{r.type === 'GSTIN' && <Select label="Scheme" name="scheme" defaultValue={r.scheme} options={{ regular: 'Monthly', qrmp: 'Quarterly (QRMP)', composition: 'Composition' }} />}<Input label="Cancelled on" name="cancelled_on" type="date" /></Form>}</Popup>}</div>) : 'None'}</dd>
+          <dt>Registrations</dt><dd>{regs.length ? regs.map((r: any) => <div key={r.id}>{r.type} <Mono>{r.identifier}</Mono> <span className="muted small">{r.state}{r.scheme && `, ${({ qrmp: 'quarterly', regular: 'monthly', yearly: 'once a year' } as any)[r.scheme] ?? r.scheme}`}{r.cancelled_on && `, cancelled ${day(r.cancelled_on, true)}`}</span> {edit && !r.cancelled_on && <Popup label="Change" title={r.identifier} kind="quiet">{(close) => <Form after={close} done={synced} onSave={(v) => send('PATCH', `/api/registrations/${r.id}`, v)}>{r.type === 'GSTIN' && <Select label="Scheme" name="scheme" defaultValue={r.scheme} options={{ regular: 'Monthly', qrmp: 'Quarterly (QRMP)', composition: 'Composition' }} />}{r.type === 'PT' && <Select label="Files" name="scheme" defaultValue={r.scheme} options={{ regular: 'Monthly', ...(r.state === 'Karnataka' ? { quarterly: 'Every quarter' } : {}), ...(r.state === 'Maharashtra' ? { yearly: 'Once a year' } : {}) }} />}<Input label="Cancelled on" name="cancelled_on" type="date" /></Form>}</Popup>}</div>) : 'None'}</dd>
           <dt>Engaged for</dt><dd>{engaged.map((s: string) => SERVICE[s]).join(', ') || <span className="wait-text">Nothing, so no work is tracked</span>}{gap.length > 0 && <p className="wait-text small">This entity {gap.join(' and ')}.</p>}</dd>
           {e.profile.own?.length > 0 && <><dt>Our own work</dt><dd>{own.filter((w) => e.profile.own.includes(w.code)).map((w) => w.name).join(', ')}</dd></>}
           {flags.length > 0 && <><dt>Facts</dt><dd>{flags.map((f) => FLAG[f]).join(', ')}</dd></>}{e.extra_lead_days > 0 && <><dt>Starts earlier</dt><dd>{e.extra_lead_days} days</dd></>}
@@ -96,7 +107,7 @@ function EntityCard({ e, c, can, edit, today }: { e: any; c: any; can: any; edit
         <div className="row" style={{ marginTop: '.8rem' }}>
           <button className="link" onClick={() => setShow(!showCalendar)}>{showCalendar ? 'Hide' : 'Show'} the next twelve months</button>
           {edit && <><Popup label="Services" title={`What we do for ${e.legal_name}`} kind="quiet">{(close) => <Form after={close} done="Saved" onSave={async (v) => { for (const s of Object.keys(SERVICE)) { const on = v.s.includes(s); if (on !== engaged.includes(s)) await send('POST', `/api/entities/${e.id}/services`, { type: s, active: on }); } }}><div className="checks">{Object.entries(SERVICE).map(([k, l]) => <Check key={k} name="s" value={k} data-list="1" label={l} defaultChecked={engaged.includes(k)} />)}</div></Form>}</Popup>
-            <Popup label="Add registration" title="Add a registration" kind="quiet">{(close) => <Form after={close} done={synced} onSave={(v) => send('POST', `/api/entities/${e.id}/registrations`, v)}><Select label="Type" name="type" options={{ GSTIN: 'GSTIN', PT: 'Professional tax', IEC: 'IEC', 'S&E': 'Shop and establishment', OTHER: 'Other' }} /><Input label="Number" name="identifier" className="mono" required /><div className="cols"><Select label="GST scheme" name="scheme" empty="Not GST" options={{ regular: 'Monthly', qrmp: 'Quarterly (QRMP)', composition: 'Composition' }} /><Select label="State" name="state" empty="From the GSTIN" options={STATES.map((s) => [s, s])} /></div><Input label="Registered on" name="registered_on" type="date" /></Form>}</Popup></>}
+            <Popup label="Add registration" title="Add a registration" kind="quiet">{(close) => <Form after={close} done={synced} onSave={(v) => send('POST', `/api/entities/${e.id}/registrations`, v)}><Select label="Type" name="type" options={{ GSTIN: 'GSTIN', PT: 'Professional tax', IEC: 'IEC', 'S&E': 'Shop and establishment', OTHER: 'Other' }} /><Input label="Number" name="identifier" className="mono" required /><div className="cols"><Select label="Files" name="scheme" empty="Does not apply" options={{ regular: 'Monthly', qrmp: 'GST, quarterly (QRMP)', composition: 'GST, composition', quarterly: 'Professional tax, every quarter (Karnataka)', yearly: 'Professional tax, once a year (Maharashtra)' }} /><Select label="State" name="state" empty="From the GSTIN" options={STATES.map((s) => [s, s])} /></div><Input label="Registered on" name="registered_on" type="date" /></Form>}</Popup></>}
         </div>
         {showCalendar && <Calendar id={e.id} regs={regs} can={can} />}
       </div>

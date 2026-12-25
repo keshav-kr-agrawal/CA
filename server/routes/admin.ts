@@ -201,7 +201,7 @@ export function adminRoutes(app: FastifyInstance): void {
     const id = params.id!;
     const g = found(await t.one('select * from client_groups where id=$1', [id]), 'Client not found');
     const data: Record<string, unknown> = { exported_at: new Date().toISOString(), client: g };
-    for (const table of ['entities', 'registrations', 'contacts', 'engagements', 'engagement_letters', 'fee_arrangements', 'portal_connections', 'obligations', 'due_date_changes', 'tasks', 'checklist_items', 'work_versions', 'review_events', 'filing_records', 'udins', 'client_actions', 'messages', 'invoices', 'billed_fees', 'receipts', 'time_entries', 'privacy_acceptances', 'task_comments', 'client_approvals'])
+    for (const table of ['entities', 'registrations', 'contacts', 'engagements', 'engagement_letters', 'fee_arrangements', 'portal_connections', 'obligations', 'due_date_changes', 'tasks', 'checklist_items', 'work_versions', 'review_events', 'filing_records', 'udins', 'client_actions', 'messages', 'invoices', 'billed_fees', 'receipts', 'time_entries', 'privacy_acceptances', 'task_comments', 'client_approvals', 'credit_checks', 'credit_lines'])
       data[table] = (await t.q(`select to_jsonb(x) - 'tsv' - 'firm_id' r from ${table} x where client_group_id=$1`, [id])).map((r) => r.r);
     const docs = await t.q('select id, filename, mime, size, sha256, version, received_at, entity_id, task_id, retention_until, purged_at, storage_key from documents where client_group_id=$1 order by received_at', [id]);
     data.documents = docs.map(({ storage_key: _s, ...d }) => ({ ...d, file: d.purged_at ? null : `documents/${d.id}-${d.filename}` }));

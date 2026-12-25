@@ -461,6 +461,11 @@ Phases 0, 1, 2 and 4 of section 10, part of phase 5 (enquiries, referrals, propo
 
 Added beyond the specification: many firms on one installation, with registration and an operator page; permissions per person; firms of a lakh of clients or more; invoices for many clients at once; types of work a firm makes up for itself; client approval of figures before filing; discussion on each piece of work; notices; staff leave that counts against the week; a morning email; a public front page with live due dates; search across everything; a firm's own logo and UPI payment code on its invoices; and a first-week checklist and help for new firms.
 
+- **GSTR-2B against the purchase register,** bill by bill, from the two files a firm already has. It shows the credit both support, the suppliers who have not reported, and carries unreported bills into next month's check.
+- **Due dates beside the law.** Each rule shows its section, the words, a link, and how well it is sourced, and a person confirms them one at a time.
+- **The cost of a missed date,** estimated from the daily fee, its limit and any waiver.
+- **A filing record** on the firm's letterhead for a client or a bank, which shows late and open filings as well.
+
 Not built, because each needs something only the firm or vendor can get:
 
 - **GST and Income Tax portal connections:** a GSP contract and ERI registration.

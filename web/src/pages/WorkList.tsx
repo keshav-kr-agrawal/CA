@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { send, useData, useDebounced } from '../api.ts';
-import { day, daysTo, hours, period, plural, relative } from '../format.ts';
+import { day, daysTo, hours, num, period, plural, relative } from '../format.ts';
 import { Fragment } from 'react';
 import { act, Button, ClientPick, Dialog, Empty, Form, Input, Load, Loading, Page, Pager, Person, Popup, Select, Status, Text, toast, Who, useCan, useMe } from '../ui.tsx';
 
@@ -22,6 +22,8 @@ const bucket = (w: any, today: string): string => {
 /** What stands in the way, without repeating what the date and the status beside it already say. */
 export function Why({ w }: { w: any }) {
   const said = (w.risk_reasons as string[]).filter((x) => x !== 'Past the due date').map((x) => x.replace(/^(Not opened|Blocked): /, ''));
+  if (w.late?.waived) said.push(`No late fee until ${day(w.late.waived)}`);
+  else if (w.late?.so_far) said.push(`About ₹${num(w.late.so_far)} in late fees so far`);
   return said.length ? <p className="why">{said.join('. ')}</p> : null;
 }
 

@@ -13,6 +13,8 @@ export const ruleDefinition = z.strictObject({
   only_months: z.array(z.number().int().min(1).max(12)).optional(),
   /** Counted from a date recorded on the entity for that financial year, when there is one. */
   from_event: z.object({ event: z.literal('agm'), days: z.number().int().min(1).max(365) }).optional(),
+  /** A company formed in January to March closes its first year in the March after next, and may hold its first AGM later. */
+  new_company: z.object({ due: offset.optional() }).optional(),
   /** One obligation per registration of this type, instead of one per entity. */
   per: z.enum(['GSTIN', 'PT']).optional(),
   schemes: z.array(z.string()).optional(),
@@ -20,6 +22,8 @@ export const ruleDefinition = z.strictObject({
   entity_types: z.array(z.string()).optional(),
   turnover_bands: z.array(z.string()).optional(),
   flags: z.array(z.string()).optional(),
+  /** Any one of these is enough. */
+  any_flags: z.array(z.string()).optional(),
   not_flags: z.array(z.string()).optional(),
   /** Applies only when the due date falls in the year stored under this profile field. */
   due_year_field: z.string().optional(),
@@ -81,14 +85,18 @@ export function applies(def: RuleDefinition, e: EntityFacts, r: RegistrationFact
     allows(def.states, r ? r.state : e.state) &&
     allows(def.schemes, r?.scheme ?? null) &&
     (def.flags ?? []).every((f) => e.profile[f] === true) &&
+    (!def.any_flags || def.any_flags.some((f) => e.profile[f] === true)) &&
     !(def.not_flags ?? []).some((f) => e.profile[f] === true)
   );
 }
 
+/** Whether this is the financial year a company closes first: formed in the calendar year before the one it ends in (section 2(41)). */
+const firstYear = (e: EntityFacts, p: Period): boolean => !!e.incorporated_on && Number(e.incorporated_on.slice(0, 4)) === Number(p.end.slice(0, 4)) - 1;
+
 /** What the rule itself says, before any extension. */
 export function baseDue(def: RuleDefinition, p: Period, e: EntityFacts, cal: FirmCalendar): Day {
   const eventDate: Day | undefined = def.from_event && e.profile.agm_dates?.[p.key];
-  const o = def.by_end_month?.[String(Number(p.end.slice(5, 7)))] ?? def.due;
+  const o = (firstYear(e, p) && def.new_company?.due) || (def.by_end_month?.[String(Number(p.end.slice(5, 7)))] ?? def.due);
   const d = eventDate ? addDays(eventDate, def.from_event!.days) : dayInMonth(p.end, o.months, o.day);
   return def.shift_if_holiday ? shiftToWorkingDay(d, 1, cal) : d;
 }
@@ -152,7 +160,7 @@ export function computeDues(input: {
         const def = rule.definition;
         if (def.chosen && !entity.profile.own?.includes(code)) continue;
         if (def.only_months && !def.only_months.includes(Number(period.end.slice(5, 7)))) continue;
-        if (entity.incorporated_on && entity.incorporated_on > period.end) continue;
+        if (entity.incorporated_on && (entity.incorporated_on > period.end || (def.new_company && entity.incorporated_on.slice(0, 4) >= period.end.slice(0, 4)))) continue;
         const targets = def.per ? input.registrations.filter((r) => r.type === def.per) : [null];
         for (const reg of targets) {
           if (!applies(def, entity, reg)) continue;

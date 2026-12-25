@@ -9,10 +9,11 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const LIMIT = {
   text: { seconds: 20, megabytes: 700, output: 8e6 },
   sheet: { seconds: 60, megabytes: 2000, output: 120e6 },
+  statement: { seconds: 60, megabytes: 2000, output: 120e6 },
 };
 
 /** At most two files of each kind are read at a time, whoever they belong to. */
-const slots = { text: { free: 2, waiting: [] as (() => void)[] }, sheet: { free: 2, waiting: [] as (() => void)[] } };
+const slots = { text: { free: 2, waiting: [] as (() => void)[] }, sheet: { free: 2, waiting: [] as (() => void)[] }, statement: { free: 2, waiting: [] as (() => void)[] } };
 async function slot<T>(kind: keyof typeof LIMIT, wait: boolean, fn: () => Promise<T>): Promise<T> {
   const s = slots[kind];
   if (s.free > 0) s.free--;

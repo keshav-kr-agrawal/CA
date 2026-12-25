@@ -1,3 +1,5 @@
+import { lateCost } from '../engine/law.ts';
+import { creditSummary } from './credit.ts';
 import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -68,6 +70,16 @@ async function setup(t: Tx, rules: number) {
   return Object.values(steps).every(Boolean) ? null : steps;
 }
 
+/** Puts beside each missed date what it has cost so far, where the fee is so much a day. */
+async function withLateCost(t: Tx, rows: any[]): Promise<any[]> {
+  const on = await t.today();
+  const missed = rows.filter((w) => w.is_open && w.rule_code && w.statutory_due < on);
+  if (!missed.length) return rows;
+  const bands = new Map((await t.q('select id, turnover_band from entities where id = any($1)', [[...new Set(missed.map((w) => w.entity_id))]])).map((e) => [e.id, e.turnover_band]));
+  const costs = new Map(missed.map((w) => [w.key, lateCost({ ...w, band: bands.get(w.entity_id), on })]));
+  return rows.map((w) => { const c = costs.get(w.key); return c && (c.so_far !== null) ? { ...w, late: { so_far: c.so_far, per_day: c.per_day, waived: c.waived?.until ?? null } } : w; });
+}
+
 export function workRoutes(app: FastifyInstance): void {
   route(app, 'GET', '/api/work', {
     query: workFilter.extend({ limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().min(0).default(0) }),
@@ -77,7 +89,7 @@ export function workRoutes(app: FastifyInstance): void {
     // Pick the page first; names are then looked up for that page alone.
     const order = query.group || query.entity ? 'w.is_open desc, case when w.is_open then w.due_on end, w.priority desc nulls last, w.statutory_due desc, w.key' : ['done', 'all', 'staff_word'].includes(query.slice) ? 'w.statutory_due desc, w.key' : 'w.due_on, w.statutory_due, w.key';
     const rows = total ? await t.q(`select w.* from work_items w where w.key = any(array(select w.key from work_items w where ${w.sql} order by ${order} limit ${query.limit} offset ${query.offset})) order by ${order}`, w.params) : [];
-    return { total, rows };
+    return { total, rows: await withLateCost(t, rows) };
   });
 
   // ---- status of everything, counted by type of work or by person. Each number opens the list it counts.
@@ -120,7 +132,7 @@ export function workRoutes(app: FastifyInstance): void {
     // What falls due on each date, the commonest first. The database's own access rule limits it to clients this person may see. After ten days that is all we say, since it is too early to tell what will be missed.
     const dates = await t.q(`select day::text, day > app_today() + 10 as later, sum(n)::int n, (array_agg(title order by n desc, title))[1:3] as titles, count(*)::int as kinds from (
         select w.statutory_due as day, w.title, count(*) n from work w where w.is_open and w.statutory_due between (select app_today()) and (select app_today() + 40) group by 1, 2) x group by day order by day`);
-    return { counts, days: days.map((d: any) => { const x = dates.find((y) => y.day === d.day); return { ...d, titles: x?.titles, kinds: x?.kinds }; }), ahead: dates.filter((d) => d.later).map(({ day, n, titles, kinds }) => ({ day, n, titles, kinds })), risk, load, documents, fees, unconfirmedRules: rules, setup: user.roles.includes('principal') ? await setup(t, rules) : null };
+    return { counts, days: days.map((d: any) => { const x = dates.find((y) => y.day === d.day); return { ...d, titles: x?.titles, kinds: x?.kinds }; }), ahead: dates.filter((d) => d.later).map(({ day, n, titles, kinds }) => ({ day, n, titles, kinds })), risk: await withLateCost(t, risk), load, documents, fees, unconfirmedRules: rules, setup: user.roles.includes('principal') ? await setup(t, rules) : null };
   });
 
   route(app, 'GET', '/api/load', { office: true, query: z.object({ cards: z.enum(['1']).optional() }) }, async ({ t, query }) => {
@@ -165,7 +177,12 @@ export function workRoutes(app: FastifyInstance): void {
       : undefined;
     const rule = item.obligation_id ? await t.one('select r.source_note, r.confirmed_at, r.version from due_rules r join obligations o on o.rule_id = r.id where o.id=$1', [item.obligation_id]) : undefined;
     const found_ack = item.status === 'approved' && task.requires_filing ? await findAck(t, id, template?.ack_type ?? null) : [];
-    return { comments: await comments(t, id), approvals: await taskApprovals(t, id), found_ack, item, task, checklist, documents, versions, reviews, filing, udins, actions, minutes: time.minutes, dates, template, contacts, messages, previous, rule };
+    const credit = item.task_type === 'GSTR-3B' && item.registration_id ? (await creditSummary(t, id)) ?? null : undefined;
+    // An open return is counted to today; a filed one to the day it went in, if that was late.
+    const until = item.is_open ? await t.today() : filing && filing.filed_on > item.statutory_due ? filing.filed_on : null;
+    const band = (await t.one('select turnover_band from entities where id=$1', [item.entity_id]))?.turnover_band;
+    const late = until ? lateCost({ ...(item as any), band, on: until }) : null;
+    return { late, credit, comments: await comments(t, id), approvals: await taskApprovals(t, id), found_ack, item, task, checklist, documents, versions, reviews, filing, udins, actions, minutes: time.minutes, dates, template, contacts, messages, previous, rule };
   });
 
   // ---- ad hoc work: a client request or an internal decision

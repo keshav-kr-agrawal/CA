@@ -106,6 +106,36 @@ async function give(who: As, title: string, meta: object): Promise<string> {
 }
 let n = 0;
 const figure = (k: string, i: number) => ({ taxable: 21500000 + i * 610000, output_tax: 3870000 + i * 109800, itc: 3105000 + i * 88100, cash: 765000 + i * 21700, invoices: 38 + i, turnover: 9000000 + i * 400000 })[k] ?? 50000 + i * 3000;
+// --- purchases against GSTR-2B: a month's bills as the client booked them and as the suppliers reported them, with the faults every month has
+const SUPPLIERS = ['Ajanta Packaging', 'Balaji Cold Storage', 'Chandan Transport', 'Devgiri Steel Traders', 'Ellora Paper Mills', 'Falcon Electricals', 'Gokul Agro Inputs', 'Harsh Chemicals', 'Indrayani Logistics', 'Jyoti Machine Tools', 'Kaveri Plastics', 'Laxmi Hardware Stores'].map((name, i) => ({ name, prefix: name.split(' ').map((x) => x[0]).join(''), gstin: gst(pan('F', name[0]!), 'regular', i % 4 === 3 ? '24' : '27').identifier }));
+async function purchases(doer: As, w: any, goal: number, answer: boolean): Promise<void> {
+  if (w.period_key.length !== 7) return;
+  const at = n % 7;
+  const month = w.period_key as string; const mmyyyy = month.slice(5) + month.slice(0, 4);
+  const bills = Array.from({ length: 34 }, (_, i) => ({ s: SUPPLIERS[(i * 5 + at) % 12]!, no: 100 + i * 7 + at, day: String(1 + ((i * 3) % 27)).padStart(2, '0'), weight: 1 + ((i * 37 + at * 11) % 23), tax: 0 }));
+  const sum = bills.reduce((x, b) => x + b.weight, 0);
+  for (const b of bills) b.tax = Math.round((goal * b.weight) / sum / 18) * 18;
+  const heads = (b: any, tax = b.tax) => (b.s.gstin.startsWith(w.registration.slice(0, 2)) ? { igst: 0, cgst: tax / 2, sgst: tax / 2 } : { igst: tax, cgst: 0, sgst: 0 });
+  const number = (b: any) => `${b.s.prefix}/${month.slice(2, 4)}/${String(b.no).padStart(4, '0')}`;
+  const reported = bills.filter((_, i) => ![4, 15, 16, 27].includes(i));
+  const inv = (b: any) => ({ inum: number(b), dt: `${b.day}-${month.slice(5)}-${month.slice(0, 4)}`, txval: b.tax / 0.18, ...heads(b), cess: 0, rev: b === bills[9] ? 'Y' : 'N', itcavl: b === bills[22] ? 'N' : 'Y', rsn: b === bills[22] ? 'P' : '' });
+  const extra = { ...bills[2]!, no: 981, tax: 8100 };
+  const b2b = SUPPLIERS.map((s) => ({ ctin: s.gstin, trdnm: s.name.toUpperCase(), inv: [...reported, extra].filter((b) => b.s === s).map(inv) })).filter((x) => x.inv.length);
+  const statement = JSON.stringify({ data: { gstin: w.registration, rtnprd: mmyyyy, gendt: `14-${today.slice(5, 7)}-${today.slice(0, 4)}`, docdata: { b2b } } });
+  // The client's own typing: a bare running number here, two digits swapped there.
+  const typed = (b: any, i: number) => (i % 11 === 6 ? String(b.no) : number(b));
+  const booked = (b: any, i: number) => (i === 12 ? b.tax + 1800 : i === 20 ? b.tax - 900 : b.tax);
+  const register = ['Date,Particulars,Supplier Invoice No.,GSTIN/UIN,Taxable Value,Input IGST,Input CGST,Input SGST,Gross Total', ...bills.map((b, i) => { const t = booked(b, i); const h = heads(b, t); return [`${b.day}-${month.slice(5)}-${month.slice(0, 4)}`, b.s.name, typed(b, i), b.s.gstin, (t / 0.18).toFixed(2), h.igst.toFixed(2), h.cgst.toFixed(2), h.sgst.toFixed(2), (t / 0.18 + t).toFixed(2)].join(','); }), `28-${month.slice(5)}-${month.slice(0, 4)},Tea and snacks,,,2140.00,0,0,0,2140.00`].join('\n');
+  const put = async (name: string, body: string) => { const u = await doer.post('/api/uploads', { filename: name, size: Buffer.byteLength(body), task_id: w.task_id }); return (await doer.call('PUT', `/api/uploads/${u.id}?offset=0`, Buffer.from(body), 'application/octet-stream')).document_id; };
+  const [statement_id, register_id] = [await put(`GSTR2B_${w.registration}_${mmyyyy}.json`, statement), await put(`Purchase register ${month}.csv`, register)];
+  const url = `/api/tasks/${w.task_id}/credit`;
+  await doer.post(url, { statement_id, register_id });
+  if (!answer) return;
+  for (const [result, decision, note] of [['likely', 'take'], ['differs', 'take'], ['portal_only', 'leave', 'Not the client’s purchase'], ['apart', 'leave', 'Reverse charge, handled in table 3.1(d)']] as const) {
+    const lines = (await doer.get(`${url}?result=${result}`)).lines.filter((x: any) => decision === 'leave' || x.igst + x.cgst + x.sgst > 0);
+    if (lines.length) await doer.post(`${url}/decide`, { ids: lines.map((x: any) => x.id), decision, note });
+  }
+}
 async function advance(w: any, to: 'some' | 'docs' | 'review' | 'returned' | 'approved' | 'filed' | 'blocked') {
   const doer = as[key(w.assigned_to)]!;
   const url = `/api/tasks/${w.task_id}`;
@@ -116,8 +146,13 @@ async function advance(w: any, to: 'some' | 'docs' | 'review' | 'returned' | 'ap
   const need = d.checklist.filter((c: any) => c.required);
   for (const c of to === 'some' ? need.slice(0, 1) : need) await give(doer, `${c.label} ${w.group_name} ${w.period_key}`, { item_id: c.id });
   if (to === 'some') { for (const c of need.slice(1)) await doer.post(`/api/checklist/${c.id}`, { to: 'asked' }); return; }
-  if (to === 'docs') return;
   const figures = Object.fromEntries((d.template.figures ?? []).map((f: any) => [f.key, figure(f.key, n)]));
+  if (w.task_type === 'GSTR-3B' && w.registration) {
+    await purchases(doer, w, figures.itc!, to !== 'docs');
+    const c = (await doer.get(url)).credit;
+    if (c) { const itc = Math.round((c.igst + c.cgst + c.sgst) / 100); figures.cash = figures.output_tax! - (figures.itc = itc); }
+  }
+  if (to === 'docs') return;
   await doer.post(`${url}/submit`, { figures, minutes: 30 + (n % 4) * 15, note: 'Tallied with GSTR-2B and the books' });
   if (to === 'review') return;
   const checker = as[key(w.reviewer_id)]!;
@@ -130,13 +165,18 @@ async function advance(w: any, to: 'some' | 'docs' | 'review' | 'returned' | 'ap
   if (to === 'approved') return;
   d = await checker.get(url);
   const ack = { ARN: `AA27${String(10000000000 + n)}`, CPIN: String(27120000000000 + n), CHALLAN: `0510308/${plus(-3)}/${10000 + n}`, TOKEN: String(100000000000000 + n), SRN: `AB${1000000 + n}`, ITR_ACK: String(200000000000000 + n) }[d.template.ack_type as string] ?? `REF-${n}`;
-  if (d.item.status === 'approved') await doer.post(`${url}/file`, n % 7 === 0 ? { filed_on: plus(-2), staff_note: 'Client filed it from their own login' } : { filed_on: plus(-2), ack_value: ack });
+  // Most go in a day or two before the date. One in nine was late.
+  const before = new Date(Date.parse(w.statutory_due) - (1 + (n % 2)) * 86400_000).toISOString().slice(0, 10);
+  const filed_on = n % 9 === 0 || before > plus(-2) ? plus(-2) : before;
+  if (d.item.status === 'approved') await doer.post(`${url}/file`, n % 7 === 0 ? { filed_on, staff_note: 'Client filed it from their own login' } : { filed_on, ack_value: ack });
 }
 const all: any[] = (await as.meera!.get('/api/work?slice=all&limit=500')).rows.filter((w: any) => w.task_id);
 const periodOver = (w: any) => !w.period_key || (!/-[QH]\d$/.test(w.period_key) && (Number(w.period_key.slice(5)) > 12 || w.period_key < today.slice(0, 7)));
 const signless = (w: any) => !w.requires_udin && !w.signer_id;
 const past = all.filter((w) => w.statutory_due < today && signless(w)).sort((a, b) => a.id.localeCompare(b.id));
-for (const w of past.slice(0, -1)) await advance(w, 'filed');
+// One return is late, with everything ready except the answers about its purchases.
+const late = past.find((w) => w.task_type === 'GSTR-3B' && w.group_name === 'Lotus Textiles') ?? past.at(-1);
+for (const w of past) await advance(w, w === late ? 'docs' : 'filed');
 const near = all.filter((w) => w.statutory_due >= today && w.statutory_due <= plus(40) && signless(w) && periodOver(w)).sort((a, b) => a.statutory_due.localeCompare(b.statutory_due) || a.id.localeCompare(b.id));
 const plan = ['approved', 'review', 'some', 'returned', 'docs', 'none', 'blocked', 'some', 'review', 'none', 'approved', 'filed'] as const;
 for (const [i, w] of near.entries()) { const p = plan[i % plan.length]!; if (p !== 'none') await advance(w, p); }

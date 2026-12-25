@@ -4,6 +4,7 @@ import { sha256 } from './crypto.ts';
 import { readDocument, setRetention } from './domain/documents.ts';
 import { canEmail, chase, deliverEmail } from './domain/messages.ts';
 import { dailyCalendar, runBulk } from './bulk.ts';
+import { refreshRules } from './engine/refresh.ts';
 import { morningEmails } from './digest.ts';
 import { readFileApart } from './reading.ts';
 import * as storage from './storage.ts';
@@ -136,7 +137,7 @@ export async function scheduledChase(firmId: string): Promise<number> {
 export const saveCheck = (t: Tx, r: any) => t.q('insert into audit_checks (firm_id, entries, head, broken_at) values ($1,$2,$3,$4) on conflict (firm_id) do update set entries=excluded.entries, head=excluded.head, broken_at=excluded.broken_at, checked_at=now()', [t.ctx.firmId, r.entries, r.head, r.broken_at]);
 
 const DAILY: [string, (firmId: string) => Promise<unknown>][] = [
-  ['calendar', dailyCalendar],
+  ['calendar', async (f) => { const corrected = await tx(sys(f, 'starting rules'), refreshRules); return { corrected, ...(await dailyCalendar(f)) }; }],
   ['chase', scheduledChase],
   ['retention', purgeExpired],
   ['audit', (f) => tx(sys(f, 'audit check'), async (t) => { const r = (await t.one('select * from audit_verify()'))!; await saveCheck(t, r); return r; })],

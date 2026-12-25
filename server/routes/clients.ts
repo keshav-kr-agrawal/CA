@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { fail, found } from '../errors.ts';
-import { addContact, addEntity, addRegistration, checkEntity, consentOf, contactInput, entityFields, entityInput, groupInput, refuseDuplicatePan, registrationInput, SERVICES } from '../domain/clients.ts';
+import { addContact, addEntity, addRegistration, checkEntity, checkScheme, consentOf, contactInput, entityFields, entityInput, groupInput, refuseDuplicatePan, registrationInput, SCHEMES, SERVICES } from '../domain/clients.ts';
 import { INVOICE_BALANCES } from '../domain/tiles.ts';
 import { syncObligations } from '../engine/sync.ts';
 import { computeDues } from '../engine/rules.ts';
@@ -160,8 +160,9 @@ export function clientRoutes(app: FastifyInstance): void {
     const id = await addRegistration(t, e.client_group_id, e, body);
     return { id, sync: await syncObligations(t, { entityIds: [e.id], cause: 'client', note: `${body.type} added` }) };
   });
-  route(app, 'PATCH', '/api/registrations/:id', { can: 'edit_clients', body: z.object({ scheme: z.enum(['regular', 'qrmp', 'composition']).optional(), cancelled_on: blank(dayString).optional(), trade_name: blank(text(200)).optional() }) }, async ({ t, params, body }) => {
+  route(app, 'PATCH', '/api/registrations/:id', { can: 'edit_clients', body: z.object({ scheme: z.enum(SCHEMES).optional(), cancelled_on: blank(dayString).optional(), trade_name: blank(text(200)).optional() }) }, async ({ t, params, body }) => {
     const r = found(await t.one('select * from registrations where id=$1', [params.id]), 'Registration not found');
+    checkScheme(r.type, body.scheme ?? null, r.state);
     await t.update('registrations', r.id, body);
     return { sync: await syncObligations(t, { entityIds: [r.entity_id], cause: 'client', note: `${r.type} changed` }) };
   });

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { close, gstin, newClient, newFirm, pan, TODAY, type Firm } from './helpers.ts';
+import { close, gstin, newClient, newFirm, owner, pan, toApproved, TODAY, type Firm } from './helpers.ts';
 import { entityTypeOf, guess } from '../server/domain/import.ts';
 import { parseCsv } from '../server/domain/parse.ts';
 import { checkAck, parseGstin } from '../server/domain/identifiers.ts';
 import { csv } from '../server/routes/billing.ts';
+import { tx } from '../server/db.ts';
+import { refreshRules } from '../server/engine/refresh.ts';
 import { invoiceTax } from '../server/domain/tax.ts';
 
 let F: Firm;
@@ -108,4 +110,80 @@ test('DSC register logs custody and every use', async () => {
   assert.deepEqual([t.custodian, t.days_left, t.log.map((l: any) => l.action)], ['article', 12, ['used', 'handed_over', 'received']]);
   await d.post(`/api/dsc/${id}/log`, { action: 'lost' });
   assert.equal((await d.call('POST', `/api/dsc/${id}/log`, { action: 'used' })).status, 409);
+});
+
+test('a filing record says what was filed, how we know, what was late and what is still open', async () => {
+  const c = await newClient(F, { name: 'Recorded' }, { trackFrom: '2026-11-01' });
+  const of = (type: string, period: string) => c.work.find((w) => w.task_type === type && w.period_key === period)!.task_id as string;
+  const file = async (id: string, figures: object, body: object) => { await toApproved(F, id, figures as any); await F.as.article!.post(`/api/tasks/${id}/file`, body); };
+  const sales = { taxable: 1, output_tax: 1, invoices: 1 };
+  await file(of('GSTR-1', '2026-10'), sales, { filed_on: '2026-11-11', ack_value: 'AA2710260000011' });
+  await file(of('GSTR-1', '2026-11'), sales, { filed_on: '2026-12-14', staff_note: 'Client filed it' });
+  const e = c.client.entities[0].id;
+  const url = `/print/record/${e}?from=2026-11-01&to=2026-12-31`;
+  const page = (await F.as.partner!.call('GET', url)).body as string;
+  assert.match(page, /4 filings and payments fell due in this time and 2 were done, 1 on time and 1 late/);
+  assert.match(page, /2 are still open/);
+  assert.match(page, /AA2710260000011/);
+  assert.doesNotMatch(page, /date not recorded/);
+  assert.match(page, /Reported done. No number held/);
+  assert.match(page, /not a certificate/);
+  assert.equal((await F.as.partner2!.call('GET', url)).status, 404);
+  assert.equal((await F.as.article!.call('GET', url)).status, 403);
+  assert.equal((await F.as.partner!.call('GET', `/print/record/${e}?from=2026-12-31&to=2026-11-01`)).status, 422);
+
+  // The work list shows what each missed date has cost; the return itself explains it.
+  const missed = (await F.as.partner!.get(`/api/work?group=${c.id}&slice=overdue`)).rows.find((w: any) => w.task_type === 'GSTR-3B' && w.period_key === '2026-11');
+  assert.deepEqual(missed.late, { so_far: 200, per_day: 50, waived: null });
+  assert.equal((await F.as.partner!.get(`/api/tasks/${of('GSTR-1', '2026-11')}`)).late.so_far, 150);
+  assert.equal((await F.as.partner!.get(`/api/tasks/${of('GSTR-1', '2026-10')}`)).late, null);
+});
+
+test('rules carry the words of the law until a firm changes the date, and announced extensions are offered until recorded', async () => {
+  const boss = F.as.principal!;
+  const rule = async (code: string) => (await boss.get('/api/rules')).rules.find((r: any) => r.code === code && r.latest);
+  const tcs = await rule('TCS_PAY');
+  assert.match(tcs.law.quote, /30th April/);
+  await boss.post('/api/rules/TCS_PAY/versions', { definition: { ...tcs.definition, lead_days: 9 }, effective_from: '2026-04-01', source_note: 'Earlier for us' });
+  assert.ok((await rule('TCS_PAY')).law, 'our own internal date does not change what the law says');
+  await boss.post('/api/rules/TCS_PAY/versions', { definition: { ...tcs.definition, due: { months: 1, day: 9 } }, effective_from: '2026-04-01', source_note: 'New notification' });
+  assert.equal((await rule('TCS_PAY')).law, undefined);
+  const [x] = (await boss.get('/api/rules')).announced;
+  const { url: _u, ...body } = x;
+  await boss.post('/api/extensions', body);
+  assert.ok(!(await boss.get('/api/rules')).announced.some((y: any) => y.rule_codes.join() === x.rule_codes.join()));
+});
+
+test('a corrected starting rule reaches firms that never touched it, and is offered to those that did', async () => {
+  const G = await newFirm('corrected');
+  const boss = G.as.principal!;
+  // As a firm created before the corrections would hold it: the old audit rule, no rule of its own for transfer pricing.
+  const old = { frequency: 'annual', due: { months: 6, day: 30 }, flags: ['tax_audit'], lead_days: 21 };
+  await owner.query(`delete from due_rules where firm_id=$1 and code in ('TAX_AUDIT_TP','ITR_PARTNER')`, [G.firmId]);
+  await owner.query(`update due_rules set definition=$2::jsonb where firm_id=$1 and code='TAX_AUDIT'`, [G.firmId, JSON.stringify(old)]);
+  await boss.post('/api/rules/TAX_AUDIT/confirm');
+  const refreshed = () => tx({ firmId: G.firmId, system: true, actor: 'test' }, refreshRules);
+  assert.equal(await refreshed(), 1);
+  assert.equal(await refreshed(), 0, 'nothing is done twice');
+  const seen = async () => { const r = await boss.get('/api/rules'); return { has: (c: string) => r.rules.some((x: any) => x.code === c), offers: r.corrections.map((c: any) => [c.type, c.rules.map((x: any) => x.code)]) }; };
+  let s = await seen();
+  assert.deepEqual([s.has('ITR_PARTNER'), s.has('TAX_AUDIT_TP')], [true, false], 'a confirmed rule is left alone');
+  assert.deepEqual(s.offers, [['TAX-AUDIT', ['TAX_AUDIT', 'TAX_AUDIT_TP']]]);
+  assert.equal((await G.as.manager!.call('POST', '/api/rules/corrections', { type: 'TAX-AUDIT', take: true })).status, 403);
+  await boss.post('/api/rules/corrections', { type: 'TAX-AUDIT', take: true });
+  s = await seen();
+  assert.deepEqual([s.has('TAX_AUDIT_TP'), s.offers], [true, []]);
+  // A firm's own date is its own business.
+  const r = (await boss.get('/api/rules')).rules.find((x: any) => x.code === 'GSTR1_M');
+  await boss.post('/api/rules/GSTR1_M/versions', { definition: { ...r.definition, lead_days: 9 }, effective_from: '2026-04-01', source_note: 'Earlier' });
+  assert.deepEqual((await seen()).offers, []);
+});
+
+test('professional tax cannot be set to a frequency that no rule covers', async () => {
+  const c = await newClient(F, { name: 'Gujarat staff' });
+  const add = (state: string, scheme: string) => F.as.partner!.call('POST', `/api/entities/${c.client.entities[0].id}/registrations`, { type: 'PT', identifier: `PT${state.slice(0, 3)}${scheme}`, state, scheme });
+  const no = await add('Gujarat', 'quarterly');
+  assert.equal(no.status, 422);
+  assert.match(no.body.error, /no rule here .* in Gujarat/);
+  assert.equal((await add('Karnataka', 'quarterly')).status, 200);
 });

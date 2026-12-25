@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Tx } from '../db.ts';
+import { RULES } from '../engine/catalogue.ts';
 import { AppError, fail } from '../errors.ts';
 import { blank, dayString, text, uuid } from '../http.ts';
 import { isPan, panFits, parseGstin, STATE_NAMES } from './identifiers.ts';
 
 export const ENTITY_TYPES = ['individual', 'proprietorship', 'huf', 'partnership', 'llp', 'private_limited', 'public_limited', 'opc', 'trust', 'society', 'aop'] as const;
 export const SERVICES = ['gst', 'tds', 'itr', 'tax_audit', 'statutory_audit', 'roc', 'pt', 'certification', 'advisory', 'notice'] as const;
-export const FLAGS = ['business_income', 'tax_audit', 'tds_deductor', 'tds_salary', 'tds_non_resident', 'tcs_collector', 'advance_tax', 'transfer_pricing', 'msme_dues'] as const;
+/** How often a registration files. The first three are GST's; professional tax uses regular, quarterly and yearly. */
+export const SCHEMES = ['regular', 'qrmp', 'composition', 'quarterly', 'yearly'] as const;
+export const FLAGS = ['business_income', 'tax_audit', 'tds_deductor', 'tds_salary', 'tds_non_resident', 'tcs_collector', 'advance_tax', 'transfer_pricing', 'msme_dues', 'audited_firm_partner'] as const;
 
 const upper = (re: RegExp, message: string) => z.preprocess((v) => (typeof v === 'string' ? v.trim().toUpperCase().replace(/\s/g, '') || null : v), z.string().regex(re, message).nullish().transform((v) => v ?? null));
 
@@ -24,7 +27,7 @@ export const registrationInput = z.object({
   identifier: text(40).transform((s) => s.toUpperCase().replace(/\s/g, '')),
   state: blank(z.enum(STATE_NAMES as [string, ...string[]])),
   trade_name: blank(text(200)),
-  scheme: blank(z.enum(['regular', 'qrmp', 'composition'])),
+  scheme: blank(z.enum(SCHEMES)),
   registered_on: blank(dayString),
   cancelled_on: blank(dayString),
 });
@@ -67,6 +70,13 @@ export async function refuseDuplicatePan(t: Tx, pan: string | null, exceptEntity
     m.visible ? { entity_id: m.entity_id, client_group_id: m.client_group_id } : undefined);
 }
 
+const FITS: Record<string, string[]> = { GSTIN: ['regular', 'qrmp', 'composition'], PT: ['regular', 'quarterly', 'yearly'] };
+export function checkScheme(type: string, scheme: string | null, state: string | null): void {
+  if (scheme && !FITS[type]?.includes(scheme)) fail(422, type === 'GSTIN' ? 'A GSTIN files monthly, quarterly (QRMP) or under composition' : type === 'PT' ? 'Professional tax is filed monthly, quarterly or once a year' : 'Only GST and professional tax have a filing frequency');
+  // With no rule for it, the choice would quietly mean that nothing is ever due.
+  if (type === 'PT' && scheme && scheme !== 'regular' && !RULES.some((r) => r.def.per === 'PT' && r.def.schemes?.includes(scheme) && r.def.states?.includes(state!))) fail(422, `There is no rule here for professional tax filed ${scheme === 'yearly' ? 'once a year' : 'every quarter'} in ${state}. Choose monthly, or add it as the firm's own work.`);
+}
+
 export async function addRegistration(t: Tx, groupId: string, entity: { id: string; pan: string | null }, r: z.output<typeof registrationInput>): Promise<string> {
   let state = r.state;
   let identifier = r.identifier;
@@ -77,9 +87,11 @@ export async function addRegistration(t: Tx, groupId: string, entity: { id: stri
     identifier = g.gstin;
     if (!r.scheme) fail(422, 'Choose the GST scheme');
   }
+  const scheme = r.type === 'PT' ? (r.scheme ?? 'regular') : r.type === 'GSTIN' ? r.scheme : null;
   if (r.type === 'PT' && !state) fail(422, 'Choose the State for professional tax');
+  checkScheme(r.type, scheme, state ?? null);
   const id = randomUUID();
-  await t.insert('registrations', { id, client_group_id: groupId, entity_id: entity.id, ...r, identifier, state, scheme: r.type === 'GSTIN' ? r.scheme : null });
+  await t.insert('registrations', { id, client_group_id: groupId, entity_id: entity.id, ...r, identifier, state, scheme });
   if (r.type === 'GSTIN' && !entity.pan) await t.q('update entities set pan=$2 where id=$1', [entity.id, identifier.slice(2, 12)]);
   return id;
 }

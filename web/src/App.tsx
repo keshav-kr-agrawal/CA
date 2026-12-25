@@ -1,4 +1,4 @@
-import { BellDot, Building2, CalendarDays, ChartNoAxesColumn, CircleHelp, ClipboardList, Files, FileStack, Inbox, IndianRupee, KeyRound, ListChecks, LogOut, Menu, MessageSquareText, Search as Glass, Settings2, Sun, TreePalm, UserPlus, Users, type LucideIcon } from 'lucide-react';
+import { BellDot, Building2, CalendarDays, ChartNoAxesColumn, CircleHelp, ClipboardList, Files, FileStack, Inbox, IndianRupee, KeyRound, ListChecks, LogOut, Menu, MessageSquareText, Scale, Search as Glass, Settings2, Sun, TreePalm, UserPlus, Users, type LucideIcon } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, Redirect, Route, Switch, useLocation } from 'wouter';
 import { ApiError, call, signedOut, useData } from './api.ts';
@@ -24,6 +24,7 @@ import { Settings } from './pages/Settings.tsx';
 import { Import } from './pages/Import.tsx';
 import { Leave } from './pages/Leave.tsx';
 import { Notices } from './pages/Notices.tsx';
+import { CreditBoard, CreditPage } from './pages/Credit.tsx';
 import { Help } from './pages/Help.tsx';
 import { openSearch, Search } from './pages/Search.tsx';
 import { Mark } from './brand.tsx';
@@ -59,7 +60,7 @@ function Shell() {
   const review: Item = { to: '/review', label: 'Waiting for me', icon: Inbox, n: waiting, also: 'review approve sign' };
   const notices: Item = { to: '/notices', label: 'Alerts', icon: BellDot, n: unread, also: 'notices' };
   const groups: [string, (Item | false)[]][] = can.office ? [
-    ['Work', [{ to: '/', label: 'Today', icon: Sun, also: 'morning home' }, review, { to: '/work', label: 'All work', icon: ListChecks }, { to: '/mine', label: 'My tasks', icon: ClipboardList }, { to: '/status', label: 'Status', icon: ChartNoAxesColumn, also: 'board progress' }, { to: '/team', label: 'Team load', icon: Users, also: 'assign capacity' }]],
+    ['Work', [{ to: '/', label: 'Today', icon: Sun, also: 'morning home' }, review, { to: '/work', label: 'All work', icon: ListChecks }, { to: '/mine', label: 'My tasks', icon: ClipboardList }, { to: '/status', label: 'Status', icon: ChartNoAxesColumn, also: 'board progress' }, { to: '/credit', label: 'GST credit', icon: Scale, also: 'itc gstr-2b 2b reconciliation purchase register input tax supplier' }, { to: '/team', label: 'Team load', icon: Users, also: 'assign capacity' }]],
     ['Clients', [{ to: '/clients', label: 'Clients', icon: Building2 }, { to: '/chase', label: 'Documents needed', icon: FileStack, also: 'missing reminders outbox' }, { to: '/documents', label: 'Documents', icon: Files, also: 'files' }, { to: '/messages', label: 'Messages', icon: MessageSquareText, also: 'whatsapp email' }, can.add && { to: '/pipeline', label: 'Enquiries', icon: UserPlus, also: 'new client proposal' }]],
     ['Firm', [can.fees && { to: '/billing', label: 'Billing', icon: IndianRupee, also: 'invoice fees receipt tally' }, { to: '/registers', label: 'DSC and UDIN', icon: KeyRound, also: 'token signature' }, { to: '/due-dates', label: 'Due dates', icon: CalendarDays, also: 'extension holiday rules' }, { to: '/leave', label: 'Leave', icon: TreePalm, also: 'holiday away' }]],
   ] : [
@@ -90,6 +91,8 @@ function Shell() {
         <Route path="/work"><WorkList /></Route>
         <Route path="/review"><WorkList waiting /></Route>
         <Route path="/t/:id">{(p) => <TaskPage id={p.id} key={p.id} />}</Route>
+        <Route path="/t/:id/credit">{(p) => <CreditPage id={p.id} key={p.id} />}</Route>
+        <Route path="/credit"><CreditBoard /></Route>
         <Route path="/status"><StatusBoard /></Route>
         <Route path="/team"><Team /></Route>
         <Route path="/clients"><Clients /></Route>

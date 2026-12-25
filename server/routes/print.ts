@@ -2,8 +2,10 @@ import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { intakeDetails } from '../domain/clients.ts';
 import QRCode from 'qrcode';
-import { found } from '../errors.ts';
-import { can, route } from '../http.ts';
+import { z } from 'zod';
+import { periodName } from '../engine/dates.ts';
+import { fail, found } from '../errors.ts';
+import { can, dayString, route } from '../http.ts';
 import { logo } from '../logo.ts';
 import { rupeesInWords } from '../words.ts';
 import { rupees } from './billing.ts';
@@ -19,6 +21,7 @@ const esc = (v: unknown): string => (v instanceof Html ? v.s : Array.isArray(v) 
 const h = (p: TemplateStringsArray, ...v: unknown[]): Html => new Html(p.reduce((a, s, i) => a + s + (i < v.length ? esc(v[i]) : ''), ''));
 const lines = (s: string | null | undefined): Html[] => (s ?? '').split('\n').map((l, i) => h`${i ? new Html('<br>') : ''}${l}`);
 const longDate = (d: string): string => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const shortDate = (d: string): string => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 const SERVICE: Record<string, string> = {
   gst: 'GST returns and payments', tds: 'TDS and TCS payments, statements and certificates', itr: 'Income tax returns and advance tax', tax_audit: 'Tax audit', statutory_audit: 'Statutory audit', roc: 'Company and LLP filings with the Registrar',
@@ -34,7 +37,7 @@ async function page(reply: FastifyReply, title: string, firm: any, mark: string 
     header{display:flex;gap:1.1rem;align-items:center;border-bottom:1px solid #16211c;padding-bottom:1.1rem;margin-bottom:1.8rem}header img{max-height:62px;max-width:170px}header strong{font-size:1.2rem;letter-spacing:-.01em}table{width:100%;border-collapse:collapse;margin:1.2rem 0}td,th{padding:.55rem .5rem;border-bottom:1px solid #d9dfd9;text-align:left;vertical-align:top}th{font-size:.82rem;font-weight:600;color:#56635b}
     thead th{border-bottom:1px solid #16211c}.total td{font-weight:700;font-size:1.08rem;border-top:1px solid #16211c;border-bottom:0;background:#eff2ee}td:first-child,th:first-child{padding-left:.6rem}td:last-child,th:last-child{padding-right:.6rem}.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.two{display:grid;grid-template-columns:1.25fr 1fr;gap:2rem}.k{color:#56635b;font-size:.82rem}dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1.2rem;margin:0}dt{color:#56635b}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
     .pay{display:flex;gap:1.4rem;align-items:center;justify-content:space-between;margin-top:1.6rem;break-inside:avoid}.pay img{width:112px;height:112px}.pay figure{margin:0;text-align:center;font-size:.8rem;color:#56635b}.sig{margin-top:4.5rem;display:grid;grid-template-columns:1fr 1fr;gap:3rem;break-inside:avoid}.sig div{border-top:1px solid #16211c;padding-top:.4rem}.stamp{display:inline-block;border:2px solid #b3261e;color:#b3261e;border-radius:5px;padding:.1rem .6rem;font-weight:700;margin-left:.6rem;font-size:.9rem;vertical-align:middle}
-    .note{color:#56635b;font-size:.87rem}button{font:inherit;font-weight:600;color:#fff;background:#0b6349;border:0;border-radius:8px;padding:.5rem 1rem;cursor:pointer}.screen{margin:0 0 1.6rem}@media print{body{margin:0;padding:0;max-width:none}.screen{display:none}}</style>
+    .tight{margin:.5rem 0 1.4rem;font-size:.9rem}.tight td,.tight th{padding:.35rem .5rem}.tight tr{break-inside:avoid}.tight td:last-child{overflow-wrap:anywhere}.nw{white-space:nowrap}.note{color:#56635b;font-size:.87rem}button{font:inherit;font-weight:600;color:#fff;background:#0b6349;border:0;border-radius:8px;padding:.5rem 1rem;cursor:pointer}.screen{margin:0 0 1.6rem}@media print{body{margin:0;padding:0;max-width:none}.screen{display:none}}</style>
     <p class="screen"><button id="p">Print or save as PDF</button></p><script nonce="${nonce}">document.getElementById('p').onclick=()=>print()</script>
     <header>${mark ? h`<img src="${mark}" alt="">` : ''}<div><strong>${firm.legal_name}</strong><br>Chartered Accountants${firm.frn ? h` · Firm registration no. ${firm.frn}` : ''}<br><span class="note">${lines(firm.address)}${firm.gstin ? h` · GSTIN ${firm.gstin}` : ''}${firm.settings.contact_phone ? h` · ${firm.settings.contact_phone}` : ''}</span></div></header>${body}</html>`.s);
 }
@@ -69,6 +72,35 @@ export function printRoutes(app: FastifyInstance): void {
       <h2>Work included</h2><table>${d.entities.map((e) => h`<tr><td><strong>${e.legal_name}</strong></td><td>${e.services.map((s, n) => h`${n ? new Html('<br>') : ''}${SERVICE[s]}`)}</td></tr>`)}</table>${d.scope_note ? h`<p>${lines(d.scope_note)}</p>` : ''}
       <h2>Fee</h2><p>${!can(user, 'fees') ? 'To be added by someone who may see fees.' : i.quoted_fee_paise !== null ? h`<strong>Rs ${rupees(i.quoted_fee_paise)}</strong> ${BASIS[i.fee_basis] ?? ''}${firm.gstin ? ', plus GST' : ''}.` : 'To be agreed.'}</p><p>Work outside this list, such as replying to a notice or a new registration, is quoted separately before we start.</p>
       ${d.documents_promised ? h`<h2>What we need from you to begin</h2><p>${lines(d.documents_promised)}</p>` : ''}<div class="sig"><span></span><div>${i.partner}<br>${firm.legal_name}</div></div>`);
+  });
+
+  // What the firm filed for one client in a period, for the client, a bank or the next adviser. It says how each entry is known.
+  route(app, 'GET', '/print/record/:id', { office: true, query: z.object({ from: dayString, to: dayString }) }, async ({ t, params, query, reply, user }) => {
+    const { from, to } = query;
+    if (to < from) fail(422, 'The first date comes after the last');
+    if (Date.parse(to) - Date.parse(from) > 3 * 366 * 86400_000) fail(422, 'Choose at most three years');
+    const e = found(await t.one('select * from entities where id=$1', [params.id]), 'Client entity not found');
+    const [firm, today, mark] = [(await t.one('select * from firms'))!, await t.today(), await logo(t)];
+    // The firm's own recurring work is not a filing. A date still ahead is not yet owed, so it appears only once it has been filed.
+    const rows = await t.q(`select w.title, w.period_key, w.statutory_due, w.is_open, w.filed_on, w.filing_basis, w.ack_value, w.verification_status, w.task_type, r.identifier, r.state, d.service
+        from work w join obligations o on o.id = w.obligation_id join due_rules d on d.id = o.rule_id left join registrations r on r.id = w.registration_id
+       where w.entity_id=$1 and d.code not like 'OWN\\_%' and w.status <> 'cancelled' and w.statutory_due >= $2 and (w.statutory_due < app_today() or not w.is_open) and w.statutory_due <= $3
+       order by array_position(array['gst','tds','itr','tax_audit','roc','pt'], d.service), r.identifier nulls first, w.statutory_due, w.title`, [e.id, from, to]);
+    const done = rows.filter((w) => !w.is_open);
+    const late = (w: any) => !!w.filed_on && w.filed_on > w.statutory_due;
+    // "On time" is said only of what has a date, and of a return only once it is verified: until then the law treats it as not filed.
+    const waiting = (w: any) => w.verification_status === 'pending';
+    const [behind, unsure, undated] = [done.filter((w) => late(w)).length, done.filter((w) => !late(w) && waiting(w)).length, done.filter((w) => !w.filed_on).length];
+    const kinds: [number, string][] = [[done.length - behind - unsure - undated, 'on time'], [behind, 'late'], [unsure, 'not verified yet'], [undated, 'with no date recorded']];
+    const said = kinds.filter(([x]) => x);
+    const sets = [...Map.groupBy(rows, (w) => `${w.service}|${w.identifier ?? ''}`).values()];
+    await t.event('printed', 'entities', e.id, e.client_group_id, { what: 'filing record', from, to });
+    const n = (x: number, one: string, many: string) => `${x} ${x === 1 ? one : many}`;
+    return () => page(reply, `Filing record, ${e.legal_name}`, firm, mark, h`<h1>Filing record</h1><p><strong>${e.legal_name}</strong>${e.pan ? h` · PAN ${e.pan}` : ''}${e.cin ? h` · ${e.cin}` : ''}<br><span class="note">Due dates from ${longDate(from)} to ${longDate(to)}</span></p>
+      <p>${rows.length ? h`${n(rows.length, 'filing or payment', 'filings and payments')} fell due in this time and ${done.length === rows.length ? (rows.length === 1 ? 'it was done' : 'all were done') : `${done.length} ${done.length === 1 ? 'was' : 'were'} done`}${said.length === 1 ? `, ${said[0]![1]}` : said.map(([x, w], i) => `${i === 0 ? ', ' : i === said.length - 1 ? ' and ' : ', '}${x} ${w}`).join('')}.${rows.length > done.length ? h` <strong>${n(rows.length - done.length, 'is', 'are')} still open.</strong>` : ''}` : 'Nothing recorded with this firm fell due in this time.'}</p>
+      ${sets.map((list) => h`<h2>${SERVICE[list[0]!.service] ?? ''}${list[0]!.identifier ? h` <span class="note">${list[0]!.identifier}, ${list[0]!.state}</span>` : ''}</h2><table class="tight"><thead><tr><th>Filing</th><th>Period</th><th>Due</th><th>Done</th><th>Acknowledgement</th></tr></thead><tbody>${list.map((w) => h`<tr><td>${w.title}</td><td class="nw">${periodName(w.period_key)}</td><td class="nw">${shortDate(w.statutory_due)}</td><td class="nw">${w.filed_on ? h`${shortDate(w.filed_on)}${late(w) ? h`<br><span class="note">late</span>` : ''}` : w.is_open ? h`<strong>Open</strong>` : h`Yes<br><span class="note">date not recorded</span>`}</td><td>${w.is_open ? '' : w.filing_basis === 'staff' || !w.ack_value ? 'Reported done. No number held' : w.ack_value}${w.verification_status === 'pending' ? h`<br><strong>Not verified yet</strong>` : ''}</td></tr>`)}</tbody></table>`)}
+      <p class="note">Taken from this firm’s records on ${longDate(today)}. It covers only what the firm was engaged to file and has recorded here. Acknowledgement numbers can be checked on the GST, Income Tax, TRACES and MCA portals. This is a list, not a certificate or an audit opinion, and it carries no UDIN.</p>
+      <div class="sig"><span></span><div>${user.name}<br>For ${firm.legal_name}</div></div>`);
   });
 
   route(app, 'GET', '/print/letter/:id', { office: true }, async ({ t, params, reply }) => {

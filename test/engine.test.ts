@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RULES } from '../server/engine/catalogue.ts';
+import { ANNOUNCED, LATE, LAW, lateCost } from '../server/engine/law.ts';
 import { dayInMonth, fyLabel, fyStart, periodsEnding, shiftToWorkingDay } from '../server/engine/dates.ts';
 import { computeDues, ruleDefinition, type EntityFacts, type Extension, type RegistrationFacts, type Rule } from '../server/engine/rules.ts';
 
@@ -117,4 +118,63 @@ test('a new rule version governs only periods from its effective date', () => {
 test('nothing is owed for periods before registration, after cancellation, or before incorporation', () => {
   assert.deepEqual(due(run({ regs: [G({ registered_on: '2026-07-10', cancelled_on: '2026-08-05' })], from: '2026-07-01', to: '2026-12-31' }), 'GSTR3B_M'), ['2026-07:2026-08-20', '2026-08:2026-09-20']);
   assert.deepEqual(due(run({ e: { incorporated_on: '2026-05-01' } }), 'AOC4'), []);
+});
+
+test('dates corrected against the law: March TCS, audit with transfer pricing, partners, and firms with nothing ticked', () => {
+  assert.deepEqual(due(run({ e: { profile: { tcs_collector: true } }, from: '2027-04-01', to: '2027-05-31' }), 'TCS_PAY'), ['2027-03:2027-04-30', '2027-04:2027-05-07']);
+  const audit = (profile: object) => run({ e: { profile } }).filter((d) => d.rule.obligation_type === 'TAX-AUDIT').map((d) => d.statutory_due);
+  assert.deepEqual(audit({ tax_audit: true }), ['2026-09-30']);
+  assert.deepEqual(audit({ tax_audit: true, transfer_pricing: true }), ['2026-10-31']);
+  // Whatever is or is not ticked, everyone files exactly one return.
+  for (const entity_type of ['individual', 'proprietorship', 'huf', 'partnership', 'llp', 'trust', 'society', 'aop', 'private_limited', 'public_limited', 'opc'])
+    for (let bits = 0; bits < 16; bits++) {
+      const profile = Object.fromEntries(['business_income', 'tax_audit', 'transfer_pricing', 'audited_firm_partner'].filter((_, i) => bits & (1 << i)).map((f) => [f, true]));
+      assert.equal(run({ e: { entity_type, profile } }).filter((d) => d.rule.obligation_type === 'ITR').length, 1, `${entity_type} ${JSON.stringify(profile)}`);
+    }
+  assert.deepEqual(run({ e: { entity_type: 'individual', profile: { business_income: true, audited_firm_partner: true } } }).filter((d) => d.rule.obligation_type === 'ITR').map((d) => d.statutory_due), ['2026-10-31']);
+  const cert = (profile: object) => run({ e: { profile }, from: '2026-08-01', to: '2026-08-31' }).filter((d) => d.rule.obligation_type === 'TDS-CERTIFICATE').length;
+  assert.deepEqual([cert({ tds_non_resident: true }), cert({ tds_non_resident: true, tds_deductor: true })], [1, 1]);
+});
+
+test('tax deducted on salary, or for non-residents only, still has to be paid every month', () => {
+  for (const f of ['tds_salary', 'tds_non_resident', 'tds_deductor']) assert.equal(due(run({ e: { profile: { [f]: true } }, from: '2026-07-01', to: '2026-07-31' }), 'TDS_PAY').length, 1, f);
+  assert.equal(due(run({ e: { profile: { tds_salary: true, tds_deductor: true } }, from: '2026-07-01', to: '2026-07-31' }), 'TDS_PAY').length, 1);
+});
+
+test('a new company closes its first year in the right March, and has longer for its first AGM', () => {
+  const roc = (incorporated_on: string, e = {}, to = '2028-03-31') => run({ e: { incorporated_on, ...e }, from: '2026-04-01', to }).filter((d) => ['AOC-4', 'MGT-7'].includes(d.rule.obligation_type)).map((d) => `${d.rule.code} ${d.statutory_due}`);
+  // Formed in February 2026: nothing for 2025-26, and its first accounts are for the year to March 2027.
+  assert.deepEqual(roc('2026-02-10'), ['AOC4 2028-01-30', 'MGT7 2028-02-29']);
+  // Formed in May 2025: first year is 2025-26, first AGM by 31 December 2026.
+  assert.deepEqual(roc('2025-05-10', {}, '2027-12-31'), ['AOC4 2027-01-30', 'MGT7 2027-02-28', 'AOC4 2027-10-30', 'MGT7 2027-11-29']);
+  assert.deepEqual(roc('2025-05-10', { profile: { agm_dates: { '2025-26': '2026-09-01' } } }, '2027-03-31'), ['AOC4 2026-10-01', 'MGT7 2026-10-31']);
+  assert.deepEqual(roc('2015-05-10', { entity_type: 'opc' }, '2027-03-31'), ['AOC4_OPC 2026-09-27', 'MGT7_OPC 2026-11-26']);
+});
+
+test('professional tax follows how often the registration files', () => {
+  const pt = (state: string, scheme: string) => run({ regs: [G({ type: 'PT', state, scheme })], from: '2026-06-01', to: '2027-05-31' }).filter((d) => d.registration).map((d) => `${d.rule.code} ${d.statutory_due}`);
+  assert.equal(pt('Maharashtra', 'regular').length, 12);
+  assert.deepEqual(pt('Maharashtra', 'yearly'), ['PT_MH_A 2027-03-15']);
+  assert.deepEqual(pt('Karnataka', 'quarterly'), ['PT_KA_Q 2026-06-20', 'PT_KA_Q 2026-09-20', 'PT_KA_Q 2026-12-20', 'PT_KA_Q 2027-03-20', 'PT_KA_A 2027-05-30']);
+});
+
+test('every rule shows its law, and the cost of being late is counted from the right day', () => {
+  for (const r of RULES) {
+    const l = LAW[r.code]!;
+    assert.ok(l && /^https:\/\//.test(l.url) && l.ref.length > 5, r.code);
+    assert.ok(l.quote || ['unsettled', 'secondary'].includes(l.level), `${r.code} has neither the words nor a warning`);
+  }
+  assert.deepEqual(Object.keys(LAW).filter((c) => !RULES.some((r) => r.code === c)), []);
+  assert.deepEqual([...Object.keys(LATE), ...ANNOUNCED.flatMap((a) => a.rule_codes)].filter((c) => !RULES.some((r) => r.code === c)), []);
+  const cost = (rule_code: string, period_key: string, statutory_due: string, on: string, band = 'lt_2cr') => lateCost({ rule_code, period_key, statutory_due, on, band });
+  assert.equal(cost('GSTR3B_M', '2026-11', '2026-12-20', '2026-12-25')!.so_far, 250);
+  assert.equal(cost('GSTR3B_M', '2026-11', '2026-12-20', '2026-12-20')!.so_far, null);
+  assert.equal(cost('GSTR3B_M', '2025-11', '2025-12-20', '2026-12-25')!.so_far, 5000);
+  assert.equal(cost('GSTR3B_M', '2025-11', '2025-12-20', '2026-12-25', 'gt_10cr')!.so_far, 10000);
+  assert.equal(cost('GSTR9_A', '2025-26', '2026-12-31', '2027-01-10', '5cr_10cr')!.so_far, 1000);
+  // The fee is waived until 31 December. After that it runs from the original date, not from January.
+  assert.deepEqual([cost('AOC4', '2025-26', '2026-10-30', '2026-12-31')!.so_far, cost('AOC4', '2025-26', '2026-10-30', '2027-01-01')!.so_far, cost('AOC4', '2024-25', '2025-10-30', '2025-11-04')!.so_far], [0, 6300, 500]);
+  assert.match(cost('TAX_AUDIT', '2025-26', '2026-09-30', '2026-10-05')!.words, /0\.5% of turnover/);
+  assert.match(cost('TAX_AUDIT', '2026-27', '2027-09-30', '2027-10-05')!.words, /75,000/);
+  assert.equal(lateCost({ rule_code: null, period_key: null, statutory_due: '2026-01-01', on: '2026-02-01' }), null);
 });

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'wouter';
 import { call, refresh, send, useData } from '../api.ts';
-import { day, hours, num, period, relative, time, words } from '../format.ts';
+import { day, hours, num, period, plural, relative, time, words } from '../format.ts';
 import { act, ActionButton, Button, Check, copy, Dialog, DocLink, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Status, Text, Uploader, useCan, useMe } from '../ui.tsx';
+import { claimed, CreditNote } from './Credit.tsx';
 import { BlockDialog } from './MyWork.tsx';
 import { AssignDialog } from './WorkList.tsx';
 
@@ -47,6 +48,7 @@ export function TaskPage({ id }: { id: string }) {
             <Form submit="Record verification" done="Verified" onSave={(v) => send('POST', api('verify'), v)}><div className="cols"><Select label="How" name="method" options={Object.fromEntries(['Aadhaar OTP', 'Net banking', 'Bank account EVC', 'DSC', 'ITR-V posted to CPC'].map((x) => [x, x]))} /><Input label="Date" name="verified_on" type="date" max={today} defaultValue={today} required /></div></Form></div>}
           {filing && <Section title="Filing"><div className="panel"><Evidence f={filing} doc={d.documents.find((x: any) => x.id === filing.evidence_document_id)} />{can.message && <div className="row" style={{ marginTop: '.8rem' }}><ActionButton run={() => send('POST', api('tell-client'))} done={(x) => (x.channel === 'email' ? 'Email queued' : <>Ready to send. <Link href="/chase?tab=outbox">Open the outbox</Link></>)}>Tell the client</ActionButton>{can.approve && <Popup label="Reopen" title="Reopen this work">{(close) => <Form submit="Reopen" kind="danger" after={close} done="Reopened" onSave={(v) => send('POST', api('reopen'), v)}><Select label="Reason" name="cause" options={{ defect_raised: 'The department raised a defect', notice_received: 'A notice arrived about this filing', recorded_in_error: 'The filing was recorded by mistake' }} /><Text label="Details" name="note" required /></Form>}</Popup>}</div>}</div></Section>}
 
+          <CreditNote d={d} />
           <Section title="Documents needed" actions={<Popup label="Add item" title="Add to the checklist" kind="quiet">{(close) => <Form after={close} onSave={(v) => send('POST', api('checklist'), v)}><Input label="Document" name="label" required /><Check name="required" label="Required before review" defaultChecked /></Form>}</Popup>}>
             {checklist.length ? <ul className="plain-list panel">{checklist.map((c: any) => <Item key={c.id} c={c} d={d} can={can} open={open} />)}</ul> : <Empty>This work needs no documents from the client.</Empty>}
           </Section>
@@ -63,6 +65,7 @@ export function TaskPage({ id }: { id: string }) {
           <Section title="Details"><div className="panel"><dl className="facts">
             <dt>Statutory date</dt><dd>{day(w.statutory_due, true)}{w.is_open && `, ${relative(w.statutory_due, today)}`}{w.extended && <span className="chip"> Extended</span>}</dd>
             <dt>Internal date</dt><dd>{day(w.due_on, true)}</dd>
+            {d.late && <><dt>{d.late.days ? 'Late' : 'If late'}</dt><dd className="small"><Late x={d.late} open={w.is_open} /></dd></>}
             <dt>Owner</dt><dd>{w.assignee}</dd><dt>Reviewer</dt><dd>{w.reviewer ?? <span className="wait-text">None: nobody checks this</span>}</dd>{w.signer && <><dt>Signs</dt><dd>{w.signer}</dd></>}
             <dt>Time</dt><dd>{hours(d.minutes)} logged, {hours(w.estimate_minutes)} expected</dd>
             {task.adhoc_reason && <><dt>Why</dt><dd>{task.adhoc_reason}</dd></>}
@@ -84,6 +87,11 @@ export function TaskPage({ id }: { id: string }) {
       {assigning && <AssignDialog tasks={[w]} onClose={() => setAssigning(false)} />}
     </Page>
   );
+}
+
+/** What the delay costs. An estimate for an ordinary return; the portal works out the real figure. */
+function Late({ x, open }: { x: any; open: boolean }) {
+  return <>{x.days > 0 && <p style={{ marginTop: 0 }} className={open && !x.waived ? 'risk-text' : ''}><b>{x.waived ? `No fee until ${day(x.waived.until, true)}` : x.so_far ? `About ₹${num(x.so_far)}${open ? ' so far' : ''}` : `${plural(x.days, 'day')} late`}</b>{x.waived ? <>, under {x.waived.ref}. After that it counts from the original date.</> : x.so_far ? ` for ${plural(x.days, 'day')}, estimated.` : '.'}</p>}{x.words} <a href={x.url} target="_blank" rel="noreferrer" className="nowrap">{x.ref.length > 42 ? 'The source' : x.ref}</a></>;
 }
 
 /** Where this work has got to, and who took it there. */
@@ -135,7 +143,7 @@ function SubmitWork({ d, api }: { d: any; api: (p: string) => string }) {
     <div className="next" id="submit"><h2>Next: send for review</h2>
       {missing.length > 0 ? <p>First: {missing.map((m: any) => m.label.toLowerCase()).join(', ')}. Upload what the client sent below, or mark this as blocked.</p> : (
         <Form submit={`Send version ${d.item.current_version + 1} for review`} done="Sent for review" onSave={(v) => { const { note, minutes, ...f } = v; return send('POST', api('submit'), { figures: f, note, minutes }); }}>
-          {figures.length > 0 && <div className="cols">{figures.map((f: any) => <Input key={f.key} label={f.label} name={f.key} type="number" step="any" required defaultValue={last[f.key]} hint={d.previous?.figures?.[f.key] !== undefined ? `${period(d.previous.period_key)}: ${num(d.previous.figures[f.key])}` : undefined} />)}</div>}
+          {figures.length > 0 && <div className="cols">{figures.map((f: any) => <Input key={f.key} label={f.label} name={f.key} type="number" step="any" required defaultValue={last[f.key] ?? (f.key === 'itc' && d.credit ? claimed(d.credit) / 100 : undefined)} hint={f.key === 'itc' && d.credit ? `The GSTR-2B check supports ${num(claimed(d.credit) / 100)}` : d.previous?.figures?.[f.key] !== undefined ? `${period(d.previous.period_key)}: ${num(d.previous.figures[f.key])}` : undefined} />)}</div>}
           <div className="cols"><Text label="Note for the reviewer" name="note" rows={2} /><Input label="Minutes spent" name="minutes" type="number" min={1} max={1440} hint="Optional" /></div>
         </Form>)}
     </div>

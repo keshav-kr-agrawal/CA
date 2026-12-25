@@ -17,6 +17,7 @@ import { calendarRoutes } from './routes/calendar.ts';
 import { clientRoutes } from './routes/clients.ts';
 import { documentRoutes } from './routes/documents.ts';
 import { importRoutes } from './routes/import.ts';
+import { creditRoutes } from './routes/credit.ts';
 import { intakeRoutes } from './routes/intake.ts';
 import { messageRoutes } from './routes/messages.ts';
 import { printRoutes } from './routes/print.ts';
@@ -95,6 +96,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   registerRoutes(app);
   teamRoutes(app);
   approvalRoutes(app);
+  creditRoutes(app);
   app.register(importRoutes);
   adminRoutes(app);
   printRoutes(app);

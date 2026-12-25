@@ -1,6 +1,7 @@
-import { readSheet } from 'read-excel-file/node';
+import readBook, { readSheet } from 'read-excel-file/node';
 import { unzipSync } from 'fflate';
 import { AppError, fail } from '../errors.ts';
+import { readStatementJson, readStatementSheets, type Statement } from './credit.ts';
 
 // Reading files that came from outside. Only reader.ts runs this, in a process of its own, so nothing here may need the database or the settings.
 const MAX_ROWS = 200_000;
@@ -12,12 +13,33 @@ function unpacked(bytes: Buffer): number {
   return n;
 }
 
+const cell = (v: unknown) => (v === null || v === undefined ? '' : v instanceof Date ? v.toISOString().slice(0, 10) : String(v).trim().slice(0, CELL));
+
+/** GSTR-2B as downloaded: the Excel file, the JSON, or a zip of several, which is how the portal gives a long one. */
+export async function parseStatement(bytes: Buffer, filename: string): Promise<Statement> {
+  const wrong = 'This is not a GSTR-2B. On the GST portal open Returns, choose the month, open GSTR-2B and download it as Excel or JSON.';
+  if (unpacked(bytes) > MAX_UNPACKED) fail(422, 'This file unpacks to far more than a GSTR-2B holds.');
+  if (/\.zip$/i.test(filename)) {
+    const inside = Object.entries(unzipSync(bytes, { filter: (f) => /\.(xlsx|json)$/i.test(f.name) && !/__MACOSX/.test(f.name) })).slice(0, 40);
+    const all: Statement[] = [];
+    for (const [name, b] of inside) all.push(await parseStatement(Buffer.from(b), name));
+    if (!all.length) fail(422, wrong);
+    if (new Set(all.map((s) => `${s.gstin}|${s.period}`)).size > 1) fail(422, 'This zip holds statements for different GSTINs or months. Upload the one for this return.');
+    return { ...all[0]!, bills: all.flatMap((s) => s.bills) };
+  }
+  if (/\.xlsx$/i.test(filename)) {
+    let sheets;
+    try { sheets = await readBook(bytes); } catch { throw new AppError(422, 'This Excel file could not be read. Download it again from the portal.'); }
+    return readStatementSheets(sheets.map((s) => ({ sheet: s.sheet, rows: (s.data as unknown[][]).slice(0, MAX_ROWS).map((r) => r.slice(0, 40).map(cell)) }))) ?? fail(422, wrong);
+  }
+  return readStatementJson(bytes.toString('utf8').replace(/^\ufeff/, '')) ?? fail(422, wrong);
+}
+
 /** Reads the first sheet of an .xlsx, or a .csv, into rows of trimmed strings. */
 export async function parseSheet(bytes: Buffer, filename: string): Promise<string[][]> {
-  const cell = (v: unknown) => (v === null || v === undefined ? '' : v instanceof Date ? v.toISOString().slice(0, 10) : String(v).trim().slice(0, CELL));
   let rows: string[][];
   if (/\.xlsx$/i.test(filename)) {
-    if (unpacked(bytes) > MAX_UNPACKED) fail(422, 'This Excel file unpacks to far more than a client list needs. Copy just the list into a new file and retry.');
+    if (unpacked(bytes) > MAX_UNPACKED) fail(422, 'This Excel file unpacks to far more than a list needs. Copy just the list into a new file and retry.');
     try {
       rows = ((await readSheet(bytes)) as unknown[][]).map((r) => r.slice(0, COLUMNS).map(cell));
     } catch {

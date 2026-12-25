@@ -1,4 +1,7 @@
 import type { FastifyInstance } from 'fastify';
+import { RULES } from '../engine/catalogue.ts';
+import { acceptCorrection, corrections, keepOwn } from '../engine/refresh.ts';
+import { ANNOUNCED, LAW, lateCost } from '../engine/law.ts';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { fail, found } from '../errors.ts';
@@ -11,16 +14,27 @@ import { json } from '../db.ts';
 
 const LATEST = '(select max(version) from due_rules x where x.code = r.code)';
 
+/** The quoted words speak for the date the rule started with. Once a firm changes the date, they no longer do. */
+const dates = (d: any) => JSON.stringify([d.frequency, d.due?.months, d.due?.day, Object.entries<any>(d.by_end_month ?? {}).map(([m, o]) => [m, o.months, o.day]), d.from_event?.days ?? null]);
+const starting = new Map(RULES.map((r) => [r.code, dates(r.def)]));
+const sameDate = (r: any): boolean => starting.get(r.code) === dates(r.definition);
+
 export function calendarRoutes(app: FastifyInstance): void {
-  route(app, 'GET', '/api/rules', { office: true }, async ({ t }) => ({
-    rules: await t.q(`select r.*, u.name confirmed_by_name, r.version = ${LATEST} as latest,
+  route(app, 'GET', '/api/rules', { office: true }, async ({ t }) => {
+    const recorded = new Set((await t.q('select period_key, new_due_date, notification_ref from extensions')).map((x) => `${x.period_key}|${x.new_due_date}|${x.notification_ref}`));
+    const since = (await t.one('select (app_today() - 150)::text d'))!.d;
+    return {
+    corrections: await corrections(t),
+    rules: (await t.q(`select r.*, u.name confirmed_by_name, r.version = ${LATEST} as latest,
         coalesce(o.n, 0) open_obligations
-      from due_rules r left join (select rule_code, count(*)::int n from work where is_open and obligation_id is not null group by 1) o on o.rule_code = r.code left join users u on u.id = r.confirmed_by order by r.service, r.name, r.version desc`),
+      from due_rules r left join (select rule_code, count(*)::int n from work where is_open and obligation_id is not null group by 1) o on o.rule_code = r.code left join users u on u.id = r.confirmed_by order by r.service, r.name, r.version desc`)).map((r) => ({ ...r, law: sameDate(r) ? LAW[r.code] : undefined, late: r.latest ? lateCost({ rule_code: r.code, period_key: '9999', statutory_due: '2026-01-01', on: '2026-01-01' })?.words : undefined })),
+    // Those this firm has not recorded, whatever it did with them afterwards, for as long as they still matter to anyone late.
+    announced: ANNOUNCED.filter((a) => a.new_due_date >= since && !recorded.has(`${a.period_key}|${a.new_due_date}|${a.notification_ref}`)),
     extensions: await t.q(`select x.*, u.name created_by_name, v.name revoked_by_name,
         (select count(*)::int from due_date_changes c where c.extension_id = x.id and c.cause = 'extension') moved
       from extensions x join users u on u.id = x.created_by left join users v on v.id = x.revoked_by order by x.created_at desc limit 200`),
     holidays: await t.q('select day, name from holidays order by day'),
-  }));
+  }; });
 
   // Editing a rule never overwrites it. A new version takes over from the period you name; earlier periods keep theirs.
   route(app, 'POST', '/api/rules/:code/versions', {
@@ -33,7 +47,15 @@ export function calendarRoutes(app: FastifyInstance): void {
       id: randomUUID(), code: r.code, version: r.version + 1, name: body.name ?? r.name, obligation_type: r.obligation_type, service: r.service, portal: r.portal,
       definition: body.definition, effective_from: body.effective_from, source_note: body.source_note, active: body.active, created_by: user.id, confirmed_by: user.id, confirmed_at: new Date(),
     });
+    await keepOwn(t, r.obligation_type);
     return syncFirm(t, { cause: 'rule', note: `${r.name}: version ${r.version + 1}. ${body.source_note}` }, `Applying the new rule for ${r.name}`);
+  });
+  // The starting rules were corrected after this firm had settled on its own copy: take the correction, or keep what is here.
+  route(app, 'POST', '/api/rules/corrections', { roles: ['principal'], body: z.object({ type: text(40), take: z.boolean() }) }, async ({ t, body, user }) => {
+    if (!(await corrections(t)).some((c) => c.type === body.type)) fail(409, 'There is nothing to correct here');
+    if (!body.take) { await keepOwn(t, body.type); return { moved: 0 }; }
+    const names = await acceptCorrection(t, body.type, user.id);
+    return syncFirm(t, { cause: 'rule', note: `Corrected rule: ${names.join(', ')}` }, 'Applying the corrected rules');
   });
   route(app, 'POST', '/api/rules/:code/confirm', { can: 'due_dates' }, async ({ t, params, user }) => {
     if (!(await t.run(`update due_rules r set confirmed_by=$2, confirmed_at=now() where code=$1 and version = ${LATEST} and confirmed_at is null`, [params.code, user.id]))) fail(409, 'This rule is already confirmed');
