@@ -2,12 +2,13 @@ import { useRef, useState } from 'react';
 import { Link } from 'wouter';
 import { send, useData } from '../api.ts';
 import { day, hours, period, plural } from '../format.ts';
-import { act, count, Load, Loading, Page, Status, useCan } from '../ui.tsx';
+import { act, count, Due, Load, Loading, Page, Status, useCan, useMe } from '../ui.tsx';
 import { AssignDialog } from './WorkList.tsx';
 
 export function Team() {
   const load = useData('/api/load?cards=1');
   const can = useCan();
+  const { today } = useMe();
   const [over, setOver] = useState('');
   const [assigning, setAssigning] = useState<any>(null);
   const order = useRef<string[]>([]);
@@ -27,7 +28,7 @@ export function Team() {
             onDrop={(e) => { e.preventDefault(); setOver(''); const id = e.dataTransfer.getData('text/plain'); const w = rows.find((x: any) => x.task_id === id); if (w && w.assigned_to !== p.user_id) void act(() => send('POST', '/api/tasks/assign', { ids: [id], assigned_to: p.user_id }), (r) => r.warning ?? `Moved to ${p.name}`); }}>
             <header><div className="between"><b>{p.name}</b><span className={`small ${p.over_capacity ? 'risk-text' : 'muted'}`}>{hours(p.minutes_7d)} of {hours(p.capacity)}</span></div><Load minutes={p.minutes_7d} capacity={p.capacity} />{p.away && <span className="chip wait">Away {day(p.away.from_day)}{p.away.to_day !== p.away.from_day && ` to ${day(p.away.to_day)}`}</span>}
               <p className="small muted">{plural(p.open_tasks, 'open task')}, {p.due_7d} due in 7 days, {p.blocked} blocked{p.open_tasks > p.visible_tasks && `. ${p.open_tasks - p.visible_tasks} are for clients you cannot see`}</p></header>
-            {mine.map((w: any) => <div key={w.id} className="item" draggable={can.assign} onDragStart={(e) => { e.dataTransfer.setData('text/plain', w.task_id); e.dataTransfer.effectAllowed = 'move'; }}><Link href={`/t/${w.task_id}`} draggable={false}>{w.title}</Link>{w.period_key && `, ${period(w.period_key)}`}<div className="small muted">{w.group_name}</div><div className="between small"><span>{day(w.due_on)} · {hours(w.estimate_minutes)}</span>{w.status === 'blocked' && <Status w={w} />}{can.assign && <button className="link" onClick={() => setAssigning(w)}>Move</button>}</div></div>)}
+            {mine.map((w: any) => <div key={w.id} className="item" draggable={can.assign} onDragStart={(e) => { e.dataTransfer.setData('text/plain', w.task_id); e.dataTransfer.effectAllowed = 'move'; }}><Link href={`/t/${w.task_id}`} draggable={false}>{w.title}</Link>{w.period_key && `, ${period(w.period_key)}`}<div className="small muted">{w.group_name}</div><div className="between small"><span>{w.statutory_due < today ? <Due w={w} today={today} /> : day(w.due_on)} · {hours(w.estimate_minutes)}</span>{w.status === 'blocked' && <Status w={w} />}{can.assign && <button className="link" onClick={() => setAssigning(w)}>Move</button>}</div></div>)}
             {p.visible_tasks > mine.length && <Link href={`/work?assignee=${p.user_id}`}>{count(p.visible_tasks - mine.length)} more</Link>}
           </div>);
       })}</div>

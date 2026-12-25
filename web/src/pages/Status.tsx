@@ -2,7 +2,7 @@ import { Link, useLocation, useSearch } from 'wouter';
 import { useData } from '../api.ts';
 import { count, Empty, Loading, Page, useCan, useMe } from '../ui.tsx';
 
-const COLS: [string, string][] = [['held', 'Not opened'], ['not_started', 'Not started'], ['in_progress', 'In progress'], ['blocked', 'Blocked'], ['in_review', 'In review'], ['to_sign', 'To sign'], ['approved', 'To file'], ['unverified', 'To verify'], ['done', 'Done']];
+const COLS: [string, string][] = [['held', 'On hold'], ['not_started', 'Not started'], ['in_progress', 'In progress'], ['blocked', 'Blocked'], ['in_review', 'In review'], ['to_sign', 'To sign'], ['approved', 'To file'], ['unverified', 'To verify'], ['done', 'Done']];
 const BY: Record<string, string> = { type: 'Type of work', assignee: 'Person doing it', manager: 'Manager', partner: 'CA in charge' };
 const shift = (month: string, n: number) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1 + n, 1)).toISOString().slice(0, 7);
 const last = (month: string) => new Date(Date.parse(`${shift(month, 1)}-01`) - 86400000).toISOString().slice(0, 10);

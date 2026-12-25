@@ -9,12 +9,13 @@ import { STAGE_NAMES } from './Status.tsx';
 
 const KEYS = ['stage', 'assignee', 'partner', 'manager', 'group', 'type', 'day', 'from', 'to'];
 const SLICES: Record<string, string> = {
-  open: 'All open work', due10: 'Due in the next ten days', due10_risk: 'Due in ten days, at risk', due10_ok: 'Due in ten days, on track', overdue: 'Past the statutory date', held: 'Owed but not opened', blocked: 'Blocked', in_review: 'In review',
-  unverified: 'Filed but not verified', notices: 'Notices in the last 7 days', client_late: 'Client has not done their step in time', staff_word: 'Filed, no acknowledgement number', done: 'Finished', all: 'Everything',
+  open: 'All open work', due10: 'Due in the next ten days', due10_risk: 'Due in ten days, at risk', due10_ok: 'Due in ten days, on track', overdue: 'Missed the statutory date', held: 'Owed but not opened', blocked: 'Blocked', in_review: 'In review',
+  unverified: 'Filed but not verified', notices: 'Department notices in the last 7 days', client_late: 'Client has not done their step in time', staff_word: 'Filed, no acknowledgement number', done: 'Finished', all: 'Everything',
 };
 
 /** The list is in order of date, so it can be read in stretches instead of as one long run. */
 const bucket = (w: any, today: string): string => {
+  if (w.statutory_due < today) return 'Missed';
   const n = daysTo(w.due_on, today);
   return n < 0 ? 'Past the internal date' : n === 0 ? 'Due today' : n <= 7 ? 'Next seven days' : n <= 31 ? 'Next 31 days' : 'Later';
 };
@@ -45,9 +46,11 @@ export function WorkList({ waiting }: { waiting?: boolean }) {
   if (dq) filter.q = dq;
   const r = useData(`/api/work?${new URLSearchParams({ ...filter, limit: String(SIZE), offset: String(page * SIZE) })}`);
   const types = useData('/api/task-types').data ?? [];
-  const rows: any[] = r.data?.rows ?? [];
   const filtered = !!dq || [...params.keys()].length > 0;
   const dated = !['done', 'all', 'staff_word', 'unverified'].includes(slice);
+  // What is already missed goes first, whatever its internal date.
+  const got: any[] = r.data?.rows ?? [];
+  const rows = dated ? [...got.filter((w) => w.statutory_due < today), ...got.filter((w) => w.statutory_due >= today)] : got;
   const set = (k: string, v: string) => { const p = new URLSearchParams(params); v ? p.set(k, v) : p.delete(k); if (k !== 'page') p.delete('page'); if (k === 'slice') p.delete('stage'); nav(`${waiting ? '/review' : '/work'}?${p}`); setSelected(new Set()); setCursor(0); };
   const url = (w: any) => (w.task_id ? `/t/${w.task_id}` : `/clients/${w.client_group_id}`);
   const pickable = (w: any) => w.task_id && w.is_open;
@@ -89,14 +92,14 @@ export function WorkList({ waiting }: { waiting?: boolean }) {
       {r.data && <div className="between" style={{ marginBottom: '.6rem', minHeight: '2.2rem' }}><span className="muted">{plural(r.data.total, 'item')}</span>
         {can.assign && (chosen.length ? <span className="row"><Button kind="main" onClick={() => setAssigning(chosen)}>Assign {chosen.length}</Button>{r.data.total > rows.length && slice !== 'done' && !waiting && <Button onClick={() => setAssignAll(true)}>Assign everything that matches</Button>}<Button onClick={() => setSelected(new Set())}>Clear</Button></span> : <span className="small muted hide-phone"><kbd>j</kbd> <kbd>k</kbd> move, <kbd>x</kbd> select, <kbd>a</kbd> assign, <kbd>/</kbd> search</span>)}</div>}
       {!r.data ? <Loading of={r} /> : !rows.length ? <Empty>{waiting ? 'Nothing is waiting for you.' : filtered ? <>Nothing matches. <button className="link" onClick={() => { setQ(''); nav('/work'); }}>Show all open work</button></> : 'No open work. It appears here by itself once a client’s services are recorded.'}</Empty> : (
-        <div className="scroll"><table className="stack"><thead><tr>{can.assign && <th className="tick"><input type="checkbox" aria-label="Select all" checked={rows.filter(pickable).length > 0 && rows.filter(pickable).every((w) => selected.has(w.id))} onChange={(e) => setSelected(new Set(e.target.checked ? rows.filter(pickable).map((w) => w.id) : []))} /></th>}<th>Work</th><th>Client</th><th>Internal</th><th>Statutory</th><th>Owner</th><th>Status</th></tr></thead>
-          <tbody>{rows.map((w, i) => { const g = dated ? bucket(w, today) : ''; const first = g && (!i || g !== bucket(rows[i - 1], today)); return <Fragment key={w.id}>{first && <tr className="group"><td colSpan={can.assign ? 7 : 6}>{g}</td></tr>}
+        <div className="scroll"><table className="stack"><thead><tr>{can.assign && <th className="tick"><input type="checkbox" aria-label="Select all" checked={rows.filter(pickable).length > 0 && rows.filter(pickable).every((w) => selected.has(w.id))} onChange={(e) => setSelected(new Set(e.target.checked ? rows.filter(pickable).map((w) => w.id) : []))} /></th>}<th>Work</th><th>Client</th><th>Internal date</th><th>Due date</th><th>Owner</th><th>Status</th></tr></thead>
+          <tbody>{rows.map((w, i) => { const g = dated ? bucket(w, today) : ''; const first = g && (!i || g !== bucket(rows[i - 1], today)); return <Fragment key={w.id}>{first && <tr className="group"><td colSpan={can.assign ? 7 : 6} className={g === 'Missed' ? 'late' : ''}>{g}</td></tr>}
             <tr className={i === cursor && !waiting ? 'cursor' : ''}>
               {can.assign && <td className="tick">{pickable(w) && <input type="checkbox" aria-label={`Select ${w.title} for ${w.group_name}`} checked={selected.has(w.id)} onChange={() => toggle(w.id)} />}</td>}
               <td><Link href={url(w)}>{w.title}</Link> <span className="muted nowrap">{period(w.period_key)}</span>{w.priority > 0 && <span className="chip wait"> Priority</span>}</td>
               <td>{w.entity_name}{w.entity_name !== w.group_name && <span className="muted small"> {w.group_name}</span>}{w.registration && <div className="mono small muted">{w.registration}</div>}</td>
               <td data-l="Internal" className="nowrap">{day(w.due_on)}</td>
-              <td data-l="Statutory" className="nowrap">{day(w.statutory_due)}{w.extended && <span className="chip"> Extended</span>}{w.is_open && <div className={`small ${w.statutory_due < today ? 'risk-text' : 'muted'}`}>{relative(w.statutory_due, today)}</div>}</td>
+              <td data-l="Due" className="nowrap">{day(w.statutory_due)}{w.extended && <span className="chip"> Extended</span>}{w.is_open && <div className={`small ${w.statutory_due < today ? 'risk-text' : 'muted'}`}>{relative(w.statutory_due, today)}</div>}</td>
               <td data-l="Owner">{w.task_id && <Who name={w.assignee} />}</td>
               <td><Status w={w} />{w.is_open && <Why w={w} />}{w.ack_value && <div className="mono small muted">{w.ack_value}</div>}</td>
             </tr></Fragment>; })}</tbody></table></div>

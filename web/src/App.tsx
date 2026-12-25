@@ -57,7 +57,7 @@ function Shell() {
   const [menu, setMenu] = useState(false);
   useEffect(() => { setMenu(false); }, [path]);
   const review: Item = { to: '/review', label: 'Waiting for me', icon: Inbox, n: waiting, also: 'review approve sign' };
-  const notices: Item = { to: '/notices', label: 'Notices', icon: BellDot, n: unread };
+  const notices: Item = { to: '/notices', label: 'Alerts', icon: BellDot, n: unread, also: 'notices' };
   const groups: [string, (Item | false)[]][] = can.office ? [
     ['Work', [{ to: '/', label: 'Today', icon: Sun, also: 'morning home' }, review, { to: '/work', label: 'All work', icon: ListChecks }, { to: '/mine', label: 'My tasks', icon: ClipboardList }, { to: '/status', label: 'Status', icon: ChartNoAxesColumn, also: 'board progress' }, { to: '/team', label: 'Team load', icon: Users, also: 'assign capacity' }]],
     ['Clients', [{ to: '/clients', label: 'Clients', icon: Building2 }, { to: '/chase', label: 'Documents needed', icon: FileStack, also: 'missing reminders outbox' }, { to: '/documents', label: 'Documents', icon: Files, also: 'files' }, { to: '/messages', label: 'Messages', icon: MessageSquareText, also: 'whatsapp email' }, can.add && { to: '/pipeline', label: 'Enquiries', icon: UserPlus, also: 'new client proposal' }]],

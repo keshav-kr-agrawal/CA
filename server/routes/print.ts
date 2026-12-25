@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { intakeDetails } from '../domain/clients.ts';
 import QRCode from 'qrcode';
@@ -26,13 +27,15 @@ const SERVICE: Record<string, string> = {
 const BASIS: Record<string, string> = { annual: 'per year', quarterly: 'per quarter', monthly: 'per month', per_filing: 'per filing', hourly: 'per hour', one_time: 'one time' };
 
 async function page(reply: FastifyReply, title: string, firm: any, mark: string | null, body: Html) {
-  return reply.header('content-type', 'text/html; charset=utf-8').header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:").send(h`<!doctype html><html lang="en-IN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>
+  // The one script allowed to run here is this button's.
+  const nonce = randomBytes(16).toString('base64');
+  return reply.header('content-type', 'text/html; charset=utf-8').header('content-security-policy', `default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-${nonce}'`).send(h`<!doctype html><html lang="en-IN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>
     @page{size:A4;margin:16mm 15mm}body{font:14.5px/1.55 "IBM Plex Sans","Segoe UI",system-ui,sans-serif;color:#16211c;max-width:46rem;margin:2.5rem auto;padding:0 1.5rem;-webkit-print-color-adjust:exact;print-color-adjust:exact}h1{font-size:1.55rem;letter-spacing:-.01em;margin:0}h2{font-size:.95rem;margin:1.6rem 0 .3rem}p{margin:.5rem 0}
     header{display:flex;gap:1.1rem;align-items:center;border-bottom:1px solid #16211c;padding-bottom:1.1rem;margin-bottom:1.8rem}header img{max-height:62px;max-width:170px}header strong{font-size:1.2rem;letter-spacing:-.01em}table{width:100%;border-collapse:collapse;margin:1.2rem 0}td,th{padding:.55rem .5rem;border-bottom:1px solid #d9dfd9;text-align:left;vertical-align:top}th{font-size:.82rem;font-weight:600;color:#56635b}
     thead th{border-bottom:1px solid #16211c}.total td{font-weight:700;font-size:1.08rem;border-top:1px solid #16211c;border-bottom:0;background:#eff2ee}td:first-child,th:first-child{padding-left:.6rem}td:last-child,th:last-child{padding-right:.6rem}.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.two{display:grid;grid-template-columns:1.25fr 1fr;gap:2rem}.k{color:#56635b;font-size:.82rem}dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1.2rem;margin:0}dt{color:#56635b}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
     .pay{display:flex;gap:1.4rem;align-items:center;justify-content:space-between;margin-top:1.6rem;break-inside:avoid}.pay img{width:112px;height:112px}.pay figure{margin:0;text-align:center;font-size:.8rem;color:#56635b}.sig{margin-top:4.5rem;display:grid;grid-template-columns:1fr 1fr;gap:3rem;break-inside:avoid}.sig div{border-top:1px solid #16211c;padding-top:.4rem}.stamp{display:inline-block;border:2px solid #b3261e;color:#b3261e;border-radius:5px;padding:.1rem .6rem;font-weight:700;margin-left:.6rem;font-size:.9rem;vertical-align:middle}
-    .note{color:#56635b;font-size:.87rem}@media print{body{margin:0;padding:0;max-width:none}.screen{display:none}}</style>
-    <p class="note screen">Use your browser's Print to save this as a PDF.</p>
+    .note{color:#56635b;font-size:.87rem}button{font:inherit;font-weight:600;color:#fff;background:#0b6349;border:0;border-radius:8px;padding:.5rem 1rem;cursor:pointer}.screen{margin:0 0 1.6rem}@media print{body{margin:0;padding:0;max-width:none}.screen{display:none}}</style>
+    <p class="screen"><button id="p">Print or save as PDF</button></p><script nonce="${nonce}">document.getElementById('p').onclick=()=>print()</script>
     <header>${mark ? h`<img src="${mark}" alt="">` : ''}<div><strong>${firm.legal_name}</strong><br>Chartered Accountants${firm.frn ? h` · Firm registration no. ${firm.frn}` : ''}<br><span class="note">${lines(firm.address)}${firm.gstin ? h` · GSTIN ${firm.gstin}` : ''}${firm.settings.contact_phone ? h` · ${firm.settings.contact_phone}` : ''}</span></div></header>${body}</html>`.s);
 }
 
@@ -48,7 +51,7 @@ export function printRoutes(app: FastifyInstance): void {
     // Any UPI app reads this and fills in who, how much and which invoice.
     const qr = upi && i.status === 'sent' && owed > 0 ? await QRCode.toDataURL(`upi://pay?${new URLSearchParams({ pa: upi, pn: firm.legal_name, am: (owed / 100).toFixed(2), cu: 'INR', tn: `Invoice ${i.number}` }).toString().replaceAll('+', '%20')}`, { margin: 0, width: 336 }) : null;
     const sac = firm.settings.sac || '9982';
-    return () => page(reply, i.number ?? 'Draft invoice', firm, mark, h`<div class="two"><div><h1>${firm.gstin ? 'Tax invoice' : 'Invoice'}${i.status === 'draft' ? h`<span class="stamp">Draft</span>` : i.status === 'cancelled' ? h`<span class="stamp">Cancelled</span>` : ''}</h1><p><span class="k">To</span><br><strong>${i.legal_name}</strong><br>${lines(i.address)}${i.recipient_gstin ? h`<br>GSTIN ${i.recipient_gstin}` : ''}</p></div>
+    return () => page(reply, i.number ?? 'Draft invoice', firm, mark, h`<div class="two"><div><h1>${firm.gstin ? 'Tax invoice' : 'Invoice'}${i.status === 'draft' ? h`<span class="stamp">Draft</span>` : i.status === 'cancelled' ? h`<span class="stamp">Cancelled</span>` : ''}</h1><p><span class="k">To</span><br><strong>${i.legal_name}</strong>${i.address ? h`<br>${lines(i.address)}` : ''}${i.recipient_gstin ? h`<br>GSTIN ${i.recipient_gstin}` : ''}</p></div>
       <dl>${i.number && i.status !== 'draft' ? h`<dt>Invoice no.</dt><dd><strong>${i.number}</strong></dd>` : ''}<dt>Date</dt><dd>${longDate(i.issued_on)}</dd><dt>Due</dt><dd>${longDate(i.due_on)}</dd><dt>Place of supply</dt><dd>${i.place_of_supply}</dd>${firm.gstin ? h`<dt>Reverse charge</dt><dd>No</dd>` : ''}</dl></div>
       <table><thead><tr><th>Service</th><th>SAC</th><th class="n">Amount (₹)</th></tr></thead><tbody>${i.lines.map((l: any) => h`<tr><td>${l.description}</td><td>${sac}</td><td class="n">${rupees(l.amount_paise)}</td></tr>`)}
       ${taxes.length ? h`<tr><td colspan="2">Taxable value</td><td class="n">${rupees(i.taxable_paise)}</td></tr>` : ''}${taxes.map(([n, v]) => h`<tr><td colspan="2">${n}</td><td class="n">${rupees(v as number)}</td></tr>`)}

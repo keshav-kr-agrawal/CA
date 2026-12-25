@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useData } from '../api.ts';
 import { day, period } from '../format.ts';
+import { todayIST } from '../today.ts';
 import { Bones, Toasts, Uploader } from '../ui.tsx';
 
 /** What the client sees. No login, no internal notes, nothing about other work. */
@@ -22,7 +23,7 @@ export function ClientUpload({ token }: { token: string }) {
         {waiting.map((i: any) => (
           <div className="card" key={i.id}>
             <h3>{i.label}</h3>
-            <p className="muted small">{i.entity}{several && i.registration && <> (<span className="mono">{i.registration}</span>)</>} · {i.work}{i.period ? `, ${period(i.period)}` : ''} · by {day(i.needed_by)}</p>
+            <p className="muted small">{i.entity}{several && i.registration && <> (<span className="mono">{i.registration}</span>)</>} · {i.work}{i.period ? `, ${period(i.period)}` : ''} · {i.needed_by < todayIST() ? <b>was needed by {day(i.needed_by)}</b> : <>by {day(i.needed_by)}</>}</p>
             {i.rejected_reason && <p className="risk-text">Please send this again: {i.rejected_reason}</p>}
             <div className="row"><Uploader base={base} meta={{ item_id: i.id }} label="Choose files" kind="main" camera /></div>
           </div>

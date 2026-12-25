@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { Client, close, newClient, newFirm, TODAY, type Firm } from './helpers.ts';
+import { app, Client, close, newClient, newFirm, TODAY, type Firm } from './helpers.ts';
+import { existsSync } from 'node:fs';
 import { PRODUCT } from '../server/brand.ts';
 import { addDays } from '../server/engine/dates.ts';
 import { rupeesInWords } from '../server/words.ts';
@@ -62,14 +63,16 @@ test('a new firm is shown its first steps until they are done or put away, and n
 });
 
 test('the dates on the first screen add up to the work behind each of them', async () => {
-  const me = F.as.principal!;
-  const m = await me.get('/api/morning');
-  assert.ok(m.ahead.length > 0);
-  for (const d of [...m.days.filter((x: any) => x.risk + x.ok), ...m.ahead]) {
-    const list = await me.get(`/api/work?day=${d.day}`);
-    assert.equal(list.total, d.n ?? d.risk + d.ok, d.day);
-    assert.equal(new Set(list.rows.map((w: any) => w.title)).size, d.kinds, d.day);
-    for (const t of d.titles) assert.ok(list.rows.some((w: any) => w.title === t));
+  for (const [who, any] of [['principal', true], ['partner', true], ['partner2', false]] as const) {
+    const me = F.as[who]!;
+    const m = await me.get('/api/morning');
+    assert.equal(m.ahead.length > 0, any, `${who} sees dates only for their own clients`);
+    for (const d of [...m.days.filter((x: any) => x.risk + x.ok), ...m.ahead]) {
+      const list = await me.get(`/api/work?day=${d.day}`);
+      assert.equal(list.total, d.n ?? d.risk + d.ok, d.day);
+      assert.equal(new Set(list.rows.map((w: any) => w.title)).size, d.kinds, d.day);
+      for (const t of d.titles) assert.ok(list.rows.some((w: any) => w.title === t));
+    }
   }
   // An article's screens never include another person's numbers.
   assert.equal((await F.as.article!.call('GET', '/api/morning')).status, 403);
@@ -88,4 +91,15 @@ test('the front page shows the dates a new firm would get', () => {
 test('anyone may read who runs the platform, and nothing more', async () => {
   assert.deepEqual(Object.keys(await new Client().get('/api/public')).sort(), ['company', 'region', 'reset', 'signup', 'support']);
   assert.match(PRODUCT, /^\S.*\S$/);
+});
+
+test('every address a person can type opens the app, and a shared link shows its picture', { skip: !existsSync(new URL('../web/dist/index.html', import.meta.url)) && 'needs npm run build' }, async () => {
+  for (const url of ['/', '/signin', '/u/anything', '/work?day=2027-01-11']) {
+    const r = await app.inject({ url });
+    assert.equal(r.statusCode, 200, url);
+    assert.ok(r.body.includes(`<title>${PRODUCT}</title>`) && /og:image" content="https?:\/\/[^"]+\/share\.png"/.test(r.body), url);
+  }
+  assert.equal((await app.inject({ url: '/share.png' })).headers['content-type'], 'image/png');
+  assert.equal((await app.inject({ url: '/api/nothing' })).statusCode, 404);
+  assert.ok(!(await app.inject({ url: '/../server/config.ts' })).body.includes('MASTER_KEY'));
 });

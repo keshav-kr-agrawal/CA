@@ -24,10 +24,10 @@ function line(n: any) {
 export function Notices() {
   const [older, setOlder] = useState<any[]>([]);
   const r = useData('/api/notifications');
-  if (!r.data) return <Page title="Notices"><Loading of={r} /></Page>;
+  if (!r.data) return <Page title="Alerts"><Loading of={r} /></Page>;
   const rows = [...r.data.rows, ...older];
   const more = async () => { const x = await call('GET', `/api/notifications?before=${encodeURIComponent(rows.at(-1).created_at)}`); setOlder([...older, ...x.rows]); if (!x.rows.length) throw new Error('That is everything.'); };
-  return <Page title="Notices" note="What others did that concerns you." actions={r.data.unread > 0 && <Button onClick={() => void act(() => send('POST', '/api/notifications/read', {}), 'All marked as read')}>Mark all as read</Button>}>
+  return <Page title="Alerts" note="What others did that concerns you." actions={r.data.unread > 0 && <Button onClick={() => void act(() => send('POST', '/api/notifications/read', {}), 'All marked as read')}>Mark all as read</Button>}>
     {rows.length ? <ul className="plain-list panel notices">{rows.map((n: any) => <li key={n.id} className={n.read_at ? '' : 'new'}><div>{line(n)}</div><span className="small muted">{time(n.created_at)}{!n.read_at && <> · <button className="link" onClick={() => void act(() => send('POST', '/api/notifications/read', { ids: [n.id] }))}>Mark as read</button></>}</span></li>)}</ul> : <Empty>Nothing yet. You will see here when work is given to you, sent back, or commented on.</Empty>}
     {rows.length >= 40 && <p><Button onClick={() => void act(more)}>Older</Button></p>}
   </Page>;

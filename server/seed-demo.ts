@@ -105,7 +105,7 @@ async function give(who: As, title: string, meta: object): Promise<string> {
   return (await who.call('PUT', `/api/uploads/${u.id}?offset=0`, b, 'application/octet-stream')).document_id;
 }
 let n = 0;
-const figure = (k: string, i: number) => ({ taxable: 420000 + i * 61000, output_tax: 75600 + i * 10980, itc: 31000 + i * 4100, cash: 44600 + i * 6880, invoices: 38 + i, turnover: 9000000 + i * 400000 })[k] ?? 50000 + i * 3000;
+const figure = (k: string, i: number) => ({ taxable: 21500000 + i * 610000, output_tax: 3870000 + i * 109800, itc: 3105000 + i * 88100, cash: 765000 + i * 21700, invoices: 38 + i, turnover: 9000000 + i * 400000 })[k] ?? 50000 + i * 3000;
 async function advance(w: any, to: 'some' | 'docs' | 'review' | 'returned' | 'approved' | 'filed' | 'blocked') {
   const doer = as[key(w.assigned_to)]!;
   const url = `/api/tasks/${w.task_id}`;
@@ -154,7 +154,7 @@ const cert = await as.farah!.post('/api/tasks', { entity_id: lotus.entities[0].i
 }
 await give(as.latha!, 'Bank statement November', { client_group_id: groups['Tara Jewels'] });
 const openTask = near.find((w) => key(w.assigned_to) === 'kavya');
-if (openTask) await as.kavya!.post(`/api/tasks/${openTask.task_id}/client-actions`, { kind: 'gst_evc', hours: 24, note: 'Called at 11, will send after lunch' });
+if (openTask) await as.kavya!.post(`/api/tasks/${openTask.task_id}/client-actions`, { kind: 'gst_evc', hours: 24, note: 'Called at 11. Owner will keep the phone ready at 4 pm' });
 await as.meera!.post('/api/chase', { group_ids: [groups['Deccan Auto Parts'], groups['Tara Jewels']] });
 await as.latha!.post('/api/dsc', { holder_name: 'Prakash Jadhav', client_group_id: groups['Sahyadri Foods'], expires_on: plus(19), custodian_id: ids.latha, location: 'Locker 2', portals: ['gst', 'incometax', 'mca'] });
 await as.latha!.post('/api/dsc', { holder_name: 'Meera Deshpande', expires_on: plus(410), custodian_id: ids.latha, location: 'Locker 1', portals: ['incometax', 'mca'] });

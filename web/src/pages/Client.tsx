@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Link } from 'wouter';
 import { send, useData } from '../api.ts';
 import { BASIS, day, ENTITY, FLAG, period, PORTAL, rs, SERVICE, SOURCE, STATES, time, TURNOVER, words } from '../format.ts';
-import { Download, ActionButton, Check, copy, DocLink, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Status, Text, Uploader, useCan, useMe } from '../ui.tsx';
+import { Download, ActionButton, Check, copy, DocLink, Due, Empty, Form, Input, Loading, Mono, Page, Person, Popup, Section, Select, Status, Text, Uploader, useCan, useMe } from '../ui.tsx';
+import { Why } from './WorkList.tsx';
 import { blankEntity, ContactFields, contactFrom, EntityEditor, Facts, toInput } from './entity.tsx';
 import { NewWork } from './WorkList.tsx';
 
@@ -25,7 +26,7 @@ export function ClientPage({ id }: { id: string }) {
   return (
     <Page title={g.name} note={<>CA {g.partner} · manager {g.manager}{g.preparer && ` · prepared by ${g.preparer}`} · client since {day(g.onboarded_on, true)}{g.status !== 'active' && <span className="chip risk"> {g.status === 'exited' ? 'Left the firm' : words(g.status)}</span>}{g.legal_hold_reason && <span className="chip wait"> Legal hold</span>}</>}
       actions={g.status !== 'exited' && <>{can.message && <ActionButton run={async () => copy((await send('POST', `/api/clients/${id}/link`)).url, 'Upload link copied')}>Copy upload link</ActionButton>}{can.assign && <NewWork groupId={id} />}</>}>
-      {held.length > 0 && <div className="banner risk"><b>{held.length} filings are owed but not opened:</b> {reasons.join('; ')}. {can.edit && <button className="link" onClick={() => setTab('entities')}>Record what is missing</button>}</div>}
+      {held.length > 0 && <div className="banner risk"><b>{held.length} filings are on hold:</b> {reasons.join('; ')}. {can.edit && <button className="link" onClick={() => setTab('entities')}>Record what is missing</button>}</div>}
       <div className="tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>)}</div>
 
       {tab === 'work' && <>
@@ -41,9 +42,9 @@ export function ClientPage({ id }: { id: string }) {
   );
 }
 
-function WorkTable({ rows, today: _t, empty }: { rows: any[]; today: string; empty: string }) {
+function WorkTable({ rows, today, empty }: { rows: any[]; today: string; empty: string }) {
   if (!rows.length) return <Empty>{empty}</Empty>;
-  return <div className="scroll"><table className="stack"><thead><tr><th>Work</th><th>Entity</th><th>Statutory</th><th>Owner</th><th>Status</th></tr></thead><tbody>{rows.map((w) => <tr key={w.id}><td>{w.task_id ? <Link href={`/t/${w.task_id}`}>{w.title}</Link> : w.title} <span className="muted">{period(w.period_key)}</span></td><td>{w.entity_name}{w.registration && <div className="mono small muted">{w.registration}</div>}</td><td data-l="Statutory" className="nowrap">{day(w.statutory_due, true)}</td><td data-l="Owner">{w.assignee}</td><td><Status w={w} />{w.is_open && w.risk_reasons.length > 0 && <p className="small risk-text">{w.risk_reasons.join('. ')}</p>}{w.ack_value && <div className="mono small muted">{w.ack_value}</div>}</td></tr>)}</tbody></table></div>;
+  return <div className="scroll"><table className="stack"><thead><tr><th>Work</th><th>Entity</th><th>Due date</th><th>Owner</th><th>Status</th></tr></thead><tbody>{rows.map((w) => <tr key={w.id}><td>{w.task_id ? <Link href={`/t/${w.task_id}`}>{w.title}</Link> : w.title} <span className="muted">{period(w.period_key)}</span></td><td>{w.entity_name}{w.registration && <div className="mono small muted">{w.registration}</div>}</td><td data-l="Due"><Due w={w} today={today} year /></td><td data-l="Owner">{w.assignee}</td><td><Status w={w} />{w.is_open && <Why w={w} />}{w.ack_value && <div className="mono small muted">{w.ack_value}</div>}</td></tr>)}</tbody></table></div>;
 }
 
 function Entities({ c, can, id, today }: { c: any; can: any; id: string; today: string }) {

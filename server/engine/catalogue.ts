@@ -114,7 +114,7 @@ export const TEMPLATES: TemplateSeed[] = [
   { type: 'PMT-06', title: 'PMT-06 payment', docs: [], figures: [['cash', 'Tax paid in cash']], minutes: 20, ack: 'CPIN' },
   { type: 'CMP-08', title: 'CMP-08', docs: ['Turnover summary for the quarter'], figures: [['taxable', 'Turnover'], ['cash', 'Tax paid']], minutes: 40, ack: 'ARN' },
   { type: 'GSTR-4', title: 'GSTR-4', docs: ['Turnover summary for the year', 'Purchase register'], figures: [['taxable', 'Turnover'], ['cash', 'Tax paid']], minutes: 120, ack: 'ARN' },
-  { type: 'GSTR-9', title: 'GSTR-9', docs: ['Audited financial statements', 'GSTR-2B reconciliation'], figures: GST_FIGURES, minutes: 360, ack: 'ARN' },
+  { type: 'GSTR-9', title: 'GSTR-9', docs: ['Audited financial statements', 'Purchase register'], figures: GST_FIGURES, minutes: 360, ack: 'ARN' },
   { type: 'GSTR-9C', title: 'GSTR-9C', docs: ['Audited financial statements', 'Turnover reconciliation'], figures: GST_FIGURES, minutes: 360, signer: true, ack: 'ARN' },
   { type: 'TDS-PAYMENT', title: 'TDS payment', docs: ['TDS working for the month'], figures: TDS_FIGURES, minutes: 30, ack: 'CHALLAN' },
   { type: 'TCS-PAYMENT', title: 'TCS payment', docs: ['TCS working for the month'], figures: TDS_FIGURES, minutes: 30, ack: 'CHALLAN' },

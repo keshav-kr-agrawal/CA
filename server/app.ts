@@ -1,7 +1,8 @@
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
 import { authRoutes, loadSession } from './auth.ts';
@@ -106,8 +107,11 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   const dist = fileURLToPath(new URL('../web/dist', import.meta.url));
   if (existsSync(dist)) {
-    await app.register(fastifyStatic, { root: dist, setHeaders: (r, p) => void r.header('cache-control', p.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache') });
-    app.setNotFoundHandler((req, reply) => (req.method === 'GET' && !req.url.startsWith('/api/') && !req.url.startsWith('/print/') ? reply.sendFile('index.html') : reply.code(404).send({ error: 'Not found' })));
+    // A link sent on WhatsApp shows its picture only if the picture's address is complete.
+    const page = async (reply: FastifyReply) => reply.code(200).type('text/html; charset=utf-8').header('cache-control', 'no-cache').send((await readFile(`${dist}/index.html`, 'utf8')).replace('content="/share.png"', `content="${config.baseUrl}/share.png"`));
+    await app.register(fastifyStatic, { root: dist, index: false, setHeaders: (r, p) => void r.header('cache-control', p.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache') });
+    app.get('/', (_req, reply) => page(reply));
+    app.setNotFoundHandler((req, reply) => (req.method === 'GET' && !req.url.startsWith('/api/') && !req.url.startsWith('/print/') ? page(reply) : reply.code(404).send({ error: 'Not found' })));
   } else app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: 'Not found' }));
   return app;
 }

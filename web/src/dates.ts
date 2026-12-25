@@ -1,8 +1,7 @@
 import { RULES } from '../../server/engine/catalogue.ts';
 import { addDays, dayInMonth, periodsEnding } from '../../server/engine/dates.ts';
 
-/** Today in India, wherever the reader is. */
-export const todayIST = (): string => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+export { todayIST } from './today.ts';
 const plain = (s: string) => s.replace(/ \((?!QRMP|quarterly)[^)]*\)/g, '').replace('GSTR-9 annual return', 'GSTR-9').replace('GSTR-9C reconciliation', 'GSTR-9C');
 
 /** The common dates between two days, from the same rules every new firm starts with. Dates that hang on something only the client knows, such as its AGM, are left out. */

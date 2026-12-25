@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import { Link } from 'wouter';
 import { send, useData, useDebounced } from '../api.ts';
-import { day, ENTITY, plural } from '../format.ts';
-import { Button, count, Dialog, Empty, Form, Input, Loading, Page, Pager, Person, Select, toast, useCan, useMe } from '../ui.tsx';
+import { ENTITY, plural } from '../format.ts';
+import { Button, count, Dialog, Due, Empty, Form, Input, Loading, Page, Pager, Person, Select, toast, useCan, useMe } from '../ui.tsx';
 
 const SIZE = 50;
 export function Clients() {
   const can = useCan();
-  const { people } = useMe();
+  const { people, today } = useMe();
   const [q, setQ] = useState('');
   const dq = useDebounced(q);
   const [f, setF] = useState<Record<string, string>>({ status: 'active' });
@@ -32,7 +32,7 @@ export function Clients() {
         <div className="scroll"><table className="stack"><thead><tr>{share && <th className="tick"><input type="checkbox" aria-label="Select all on this page" checked={rows.every((g) => picked.has(g.id))} onChange={(e) => setPicked((s) => { const n = new Set(s); for (const g of rows) e.target.checked ? n.add(g.id) : n.delete(g.id); return n; })} /></th>}<th>Client</th><th>Entities</th><th>CA</th><th>Manager</th><th>Prepared by</th><th className="n">Open</th><th className="n">At risk</th><th>Next statutory date</th></tr></thead><tbody>{rows.map((g: any) => (
           <tr key={g.id}>{share && <td className="tick"><input type="checkbox" aria-label={`Select ${g.name}`} checked={picked.has(g.id)} onChange={() => setPicked((s) => { const n = new Set(s); n.has(g.id) ? n.delete(g.id) : n.add(g.id); return n; })} /></td>}<td><Link href={`/clients/${g.id}`}><b>{g.name}</b></Link>{g.held > 0 && <div className="small risk-text">{g.held} owed but not opened</div>}</td>
             <td>{(g.entities ?? []).map((e: any) => <div key={e.id} className="small">{e.name} <span className="muted">{ENTITY[e.type]}{e.pan_tail && <>, PAN …<span className="mono">{e.pan_tail}</span></>}{e.gstins > 1 && `, ${e.gstins} GSTINs`}</span></div>)}</td>
-            <td data-l="CA">{g.partner}</td><td data-l="Manager">{g.manager}</td><td data-l="Prepared by">{g.preparer ?? <span className="muted">Manager</span>}</td><td className="n" data-l="Open">{g.open_items}</td><td className={`n ${g.at_risk ? 'risk-text' : 'muted'}`} data-l="At risk">{g.at_risk}</td><td data-l="Next">{day(g.next_due)}</td></tr>))}</tbody></table></div>)}
+            <td data-l="CA">{g.partner}</td><td data-l="Manager">{g.manager}</td><td data-l="Prepared by">{g.preparer ?? <span className="muted">Manager</span>}</td><td className="n" data-l="Open">{g.open_items}</td><td className={`n ${g.at_risk ? 'risk-text' : 'muted'}`} data-l="At risk">{g.at_risk}</td><td data-l="Next">{g.next_due && <Due w={{ statutory_due: g.next_due }} today={today} />}</td></tr>))}</tbody></table></div>)}
       {r.data && <Pager page={page} size={SIZE} total={r.data.total} got={rows.length} go={setPage} />}
       {allocating && <Allocate of={allocating} onClose={() => { setAllocating(null); setPicked(new Set()); }} />}
     </Page>

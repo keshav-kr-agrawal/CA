@@ -97,7 +97,7 @@ function Track({ d }: { d: any }) {
     ['Documents', need ? `${need} missing` : checklist.length ? 'All in' : 'None needed', !need || past],
     ['Prepared', last && w.status !== 'in_progress' ? last.submitted_by_name : '', past || w.status === 'in_review'],
     ['Reviewed', past ? (ok?.reviewer_name ?? '') : w.status === 'in_review' ? (w.review_stage === 'sign' ? w.signer : w.reviewer) ?? '' : '', past],
-    ['Filed', filing ? day(filing.filed_on) : '', !!filing],
+    [/payment|instalment/i.test(w.title) ? 'Paid' : 'Filed', filing ? day(filing.filed_on) : '', !!filing],
     ...(w.needs_verification || w.verification_status ? [['Verified', '', ['verified', 'closed'].includes(w.status)] as [string, string, boolean]] : []),
   ];
   const here = steps.findIndex((s) => !s[2]);
@@ -194,7 +194,7 @@ function Filing({ d, api, today }: { d: any; api: (p: string) => string; today: 
   const [copyId, setCopyId] = useState('');
   if (!d.task.requires_filing) return <div className="next"><h2>Next: finish</h2>{needsUdin ? <p>Record the UDIN first.</p> : <ActionButton kind="main" run={() => send('POST', api('progress'), { to: 'closed' })} done="Closed">Close this work</ActionButton>}</div>;
   return (
-    <div className="next" id="file"><h2>Next: file it, then record the proof</h2>
+    <div className="next" id="file"><h2>Next: {/payment|instalment/i.test(w.title) ? 'pay' : 'file'} it, then record the proof</h2>
       {needsUdin && <p className="wait-text">Record the UDIN before the filing.</p>}
       {d.approvals[0]?.status === 'waiting' && <p className="wait-text">The client has not answered yet. See below.</p>}{d.approvals[0]?.status === 'changes' && d.approvals[0].version === w.current_version && <p className="risk-text">The client asked for changes to these figures. See below before filing.</p>}
       {!none && !ack && d.found_ack.map((a: any) => <div key={a.value} className="found"><p>Read from <DocLink d={a.document} />: <span className="mono">{a.around.split(a.value)[0]}<mark>{a.value}</mark>{a.around.split(a.value).slice(1).join(a.value)}</span></p><Button onClick={() => { setAck(a.value); setCopyId(a.document.id); }}>I checked it, use this number</Button></div>)}

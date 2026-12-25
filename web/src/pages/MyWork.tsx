@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'wouter';
 import { send, useData } from '../api.ts';
 import { day, daysTo, period, plural, relative } from '../format.ts';
-import { act, Button, Dialog, Empty, Input, Form, Loading, Page, Status, useMe } from '../ui.tsx';
+import { act, Button, Dialog, Due, Empty, Input, Form, Loading, Page, Status, useMe } from '../ui.tsx';
 
 export const BLOCKERS = ['Waiting for client documents', 'Waiting for OTP or DSC from client', 'Question for my manager', 'Portal is down'];
 
@@ -37,7 +37,7 @@ function Card({ w, today }: { w: any; today: string }) {
     <div className="card">
       <div className="between"><h3><Link href={url}>{w.title}{w.period_key && `, ${period(w.period_key)}`}</Link></h3><Status w={w} /></div>
       <p>{w.entity_name}</p>
-      <p className="small muted"><span className={daysTo(w.due_on, today) < 0 ? 'late' : ''}>Due {day(w.due_on)}, {relative(w.due_on, today)}</span> · statutory {day(w.statutory_due)}{w.docs_missing > 0 && ` · ${plural(w.docs_missing, 'document')} missing`}</p>
+      <p className="small muted"><span className={daysTo(w.due_on, today) < 0 ? 'late' : ''}>Due {day(w.due_on)}, {relative(w.due_on, today)}</span> · {w.statutory_due < today ? <b><Due w={w} today={today} /></b> : <>statutory {day(w.statutory_due)}</>}{w.docs_missing > 0 && ` · ${plural(w.docs_missing, 'document')} missing`}</p>
       {w.blocked_reason && <p className="risk-text small">{w.blocked_reason}</p>}
       <div className="row">
         {['not_started', 'blocked'].includes(w.status) && start}

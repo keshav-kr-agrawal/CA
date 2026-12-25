@@ -11,13 +11,9 @@ const useAbout = () => { const [a, set] = useState<About>(); useEffect(() => { c
 const part = (d: string, o: Intl.DateTimeFormatOptions) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-IN', { ...o, timeZone: 'UTC' });
 const away = (n: number) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
 
-const SEES: [string, boolean[]][] = [
-  // admin, CA, manager, article, front desk, client
-  ['Every client of the firm', [true, false, false, false, true, false]],
-  ['The clients given to them', [true, true, true, false, true, false]],
-  ['Only the work assigned to them', [true, true, true, true, false, false]],
-  ['Fees and invoices', [true, true, false, false, true, false]],
-  ['Their own documents and figures, by private link', [false, false, false, false, false, true]],
+const SEES: [string, string, boolean, boolean][] = [
+  ['Administrator', 'Every client', true, true], ['Partner or CA', 'Their own clients', true, true], ['Manager', 'Clients they manage', false, true],
+  ['Article assistant', 'Only work given to them', false, false], ['Front desk', 'Every client, unless you turn it off', true, false], ['Your client', 'Their own documents and figures, by private link', false, false],
 ];
 const STORY: [string, string][] = [
   ['The client gets one reminder', 'It lists everything still missing, on WhatsApp or email, with a private link. No app, no password.'],
@@ -36,18 +32,18 @@ export default function Landing() {
   const cta = <div className="l-cta">{join && <a className="btn main" href="/register">Register your firm</a>}<a className="btn plain" href="/signin">Sign in</a></div>;
   return <div className="land">
     <header className="l-top"><Wordmark /><nav aria-label="Main"><a href="#work" className="hide-phone">How it works</a><a href="#access" className="hide-phone">Who sees what</a><a href="#safe" className="hide-phone">Security</a><a className="btn plain" href="/signin">Sign in</a></nav></header>
-    <section className="l-hero"><h1>Know which filing will miss, while there is still time.</h1><div><p>{PRODUCT} runs the office of a CA firm: every client, every due date, who is on it, and what is holding it up. For three people or three hundred, from a hundred clients to a lakh.</p>{cta}</div></section>
+    <section className="l-hero"><h1>Know which due dates you will miss, while there is still time.</h1><div><p>{PRODUCT} runs the office of a CA firm: every client, every due date, who is on it, and what is holding it up. For three people or three hundred, from a hundred clients to a lakh.</p>{cta}</div></section>
 
     <section className="l-dates" aria-label="Coming statutory dates"><ol>{dates.map((d, i) => <li key={d.day} className={i ? '' : 'first'}><span className="display">{Number(d.day.slice(8))}</span><span className="m">{part(d.day, { month: 'long' })}, {part(d.day, { weekday: 'long' })}</span><b>{away(daysBetween(today, d.day))}</b><ul>{d.what.slice(0, 3).map((w) => <li key={w}>{w}</li>)}{d.what.length > 3 && <li>and {d.what.length - 3} more</li>}</ul></li>)}</ol>
       <p className="small muted">Usual dates, worked out today by the same rules each new firm starts with. Extensions are not included. Always check the current notification.</p></section>
 
-    <section className="l-show"><div className="l-text"><h2>One screen before the first tea</h2><p>Not a list of everything open. The filings that will miss, each with its reason: two documents still missing, a letter nobody signed, someone with more work than hours, a review that has sat for two days.</p></div><picture><source media="(max-width: 860px)" srcSet="/shots/today-phone.webp" width="780" height="1480" /><img src="/shots/today.webp" width="2880" height="1800" alt={`The Today screen in ${PRODUCT}: the next statutory dates with how much is due on each, and the filings at risk with the reason for each`} /></picture></section>
+    <section className="l-show"><div className="l-text"><h2>One screen before the first tea</h2><p>Not a list of everything open. The due dates you are about to miss, each with its reason: two documents still missing, a letter nobody signed, someone with more work than hours, a review that has sat for two days.</p></div><picture><source media="(max-width: 860px)" srcSet="/shots/today-phone.webp" width="780" height="1480" /><img src="/shots/today.webp" width="2880" height="1800" alt={`The Today screen in ${PRODUCT}: the next statutory dates with how much is due on each, and the filings at risk with the reason for each`} /></picture></section>
 
     <section className="l-story" id="work"><div><h2>One return, from reminder to proof</h2><ol>{STORY.map(([t, p]) => <li key={t}><h3>{t}</h3><p>{p}</p></li>)}</ol></div><img src="/shots/upload.webp" width="780" height="1480" alt="What the client sees on a phone: the documents still needed, each with a button to choose files or take a photo" loading="lazy" /></section>
 
     <section className="l-show"><div className="l-text"><h2>Every number opens the work behind it</h2><p>By type of work, by person, by manager or by CA. Give out fifty returns at once and see each person’s week before you do.</p></div><picture><source media="(max-width: 860px)" srcSet="/shots/work-phone.webp" width="780" height="1480" /><img src="/shots/work.webp" width="2880" height="1800" alt="The list of all open work, grouped by how soon it is due, with owner and status" loading="lazy" /></picture></section>
 
-    <section className="l-access" id="access"><h2>You decide who sees what</h2><p>An article assistant’s access to a client ends the moment the work moves to someone else. An admin can widen or narrow it for any one person, and it takes effect on their next click. These are the usual settings.</p><div className="l-scroll"><table><thead><tr><th></th>{['Admin', 'CA', 'Manager', 'Article', 'Front desk', 'Client'].map((h) => <th key={h}>{h}</th>)}</tr></thead><tbody>{SEES.map(([what, who]) => <tr key={what}><th scope="row">{what}</th>{who.map((y, i) => <td key={i}>{y ? <Check className="i yes" aria-label="Yes" /> : <Minus className="i no" aria-label="No" />}</td>)}</tr>)}</tbody></table></div></section>
+    <section className="l-access" id="access"><h2>You decide who sees what</h2><p>An article assistant’s access to a client ends the moment the work moves to someone else. An admin can widen or narrow it for any one person, and it takes effect on their next click. These are the usual settings.</p><div className="l-scroll"><table><thead><tr><th></th><th>Sees</th><th>Fees</th><th>Reviews work</th></tr></thead><tbody>{SEES.map(([who, what, ...can]) => <tr key={who}><th scope="row">{who}</th><td>{what}</td>{can.map((y, i) => <td key={i}>{y ? <Check className="i yes" aria-label="Yes" /> : <Minus className="i no" aria-label="No" />}</td>)}</tr>)}</tbody></table></div></section>
 
     <section className="l-safe" id="safe"><h2>Built to hold other people’s PANs</h2><dl>
       <div><dt>Firms cannot see each other</dt><dd>The database itself enforces it on every read, so a mistake in a screen cannot get round it.</dd></div>

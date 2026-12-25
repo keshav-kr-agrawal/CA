@@ -117,12 +117,10 @@ export function workRoutes(app: FastifyInstance): void {
     const documents = await outstandingCount(t, 7, onlyMine(user, 'k.client_group_id'));
     const fees = can(user, 'fees') ? await dueMoneyCount(t, 60) : null;
     const rules = (await t.one('select count(*)::int n from due_rules r where active and confirmed_at is null and version = (select max(version) from due_rules x where x.code = r.code)'))!.n;
-    // The dates after those ten days: only how much and of what kind, since it is too early to say what will miss.
-    const ahead = await t.q(`select statutory_due::text as day, count(*)::int n, (array_agg(distinct title))[1:3] as titles, count(distinct title)::int as kinds from work w
-      where ${mine} and is_open and statutory_due > app_today() + 10 and statutory_due <= app_today() + 40 group by 1 order by 1`);
-    const near = await t.q(`select statutory_due::text as day, (array_agg(distinct title))[1:3] as titles, count(distinct title)::int as kinds from work w
-      where ${mine} and is_open and statutory_due between app_today() and app_today() + 10 group by 1 order by 1`);
-    return { counts, days: days.map((d: any) => ({ ...d, ...near.find((x) => x.day === d.day) })), ahead, risk, load, documents, fees, unconfirmedRules: rules, setup: user.roles.includes('principal') ? await setup(t, rules) : null };
+    // What falls due on each date, the commonest first. The database's own access rule limits it to clients this person may see. After ten days that is all we say, since it is too early to tell what will be missed.
+    const dates = await t.q(`select day::text, day > app_today() + 10 as later, sum(n)::int n, (array_agg(title order by n desc, title))[1:3] as titles, count(*)::int as kinds from (
+        select w.statutory_due as day, w.title, count(*) n from work w where w.is_open and w.statutory_due between (select app_today()) and (select app_today() + 40) group by 1, 2) x group by day order by day`);
+    return { counts, days: days.map((d: any) => { const x = dates.find((y) => y.day === d.day); return { ...d, titles: x?.titles, kinds: x?.kinds }; }), ahead: dates.filter((d) => d.later).map(({ day, n, titles, kinds }) => ({ day, n, titles, kinds })), risk, load, documents, fees, unconfirmedRules: rules, setup: user.roles.includes('principal') ? await setup(t, rules) : null };
   });
 
   route(app, 'GET', '/api/load', { office: true, query: z.object({ cards: z.enum(['1']).optional() }) }, async ({ t, query }) => {

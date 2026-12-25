@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ApiError, call, codeBox, useData, useDebounced, useUpload } from './api.ts';
-import { size } from './format.ts';
+import { day, size } from './format.ts';
 import { PRODUCT } from './brand.tsx';
 import { X } from 'lucide-react';
 
@@ -190,11 +190,18 @@ const STATUS: Record<string, [string, string]> = {
   not_started: ['Not started', ''], in_progress: ['In progress', 'go'], blocked: ['Blocked', 'risk'], in_review: ['In review', 'wait'], approved: ['Approved, not filed', 'wait'], filed: ['Filed', 'done'], verified: ['Verified', 'done'], closed: ['Closed', 'done'], cancelled: ['Cancelled', ''],
 };
 export function Status({ w }: { w: any }) {
-  if (w.task_id === null) return <span className="chip risk">Not opened</span>;
-  if (['filed', 'verified', 'closed'].includes(w.status) && w.filing_basis === 'staff') return <span className="chip word" title="Reported by a member of staff. There is no acknowledgement number.">{STATUS[w.status]![0]}, on staff word</span>;
+  if (w.task_id === null) return <span className="chip risk">On hold</span>;
+  // Tax is paid, not filed.
+  const pays = /payment|instalment/i.test(w.title ?? '') && ({ approved: 'Approved, not paid', filed: 'Paid' } as Record<string, string>)[w.status];
+  if (['filed', 'verified', 'closed'].includes(w.status) && w.filing_basis === 'staff') return <span className="chip word" title="Reported by a member of staff. There is no acknowledgement number.">{pays || STATUS[w.status]![0]}, on staff word</span>;
   if (w.status === 'filed' && w.verification_status === 'pending') return <span className="chip risk">Filed, not verified</span>;
   const [label, tone] = STATUS[w.status] ?? [w.status, ''];
-  return <span className={`chip ${tone}`}>{w.status === 'in_review' && w.review_stage === 'sign' ? 'Waiting for signature' : label}</span>;
+  return <span className={`chip ${tone}`}>{w.status === 'in_review' && w.review_stage === 'sign' ? 'Waiting for signature' : pays || label}</span>;
+}
+/** A statutory date. Red once it has gone by with the work still open, wherever it is shown. */
+export function Due({ w, today, year }: { w: any; today: string; year?: boolean }) {
+  const late = w.is_open !== false && w.statutory_due < today;
+  return <span className={`nowrap ${late ? 'risk-text' : ''}`}>{day(w.statutory_due, year)}{late && ', missed'}</span>;
 }
 export const Mono = ({ children }: { children: ReactNode }) => <span className="mono">{children}</span>;
 export const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>;
